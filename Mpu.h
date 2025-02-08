@@ -30,25 +30,30 @@ public:
 
   float yaw, pitch, roll; //Euler angle output
   float normalisedPitch;
+  bool errored = false;
 
-  void (*errorFn)(String);
+  void (*errorFn)(bool);
 
-  Mpu(void (*_errorFn)(String)) {
+  Mpu(void (*_errorFn)(bool)) {
     errorFn = _errorFn;
   }
 
   void setup() {
     Wire.begin(11, 12); 
 
-    Wire.beginTransmission(MPU_addr);
-    Wire.write(0x6B);  // PWR_MGMT_1 register
-    Wire.write(0);     // set to zero (wakes up the MPU-6050)
-    Wire.endTransmission(true);
+    wakeup();
 
     while(cal_gyro) {
       readMpu();
     }
     Serial.println("CAL DONE...............");
+  }
+
+  void wakeup() {
+    Wire.beginTransmission(MPU_addr);
+    Wire.write(0x6B);  // PWR_MGMT_1 register
+    Wire.write(0);     // set to zero (wakes up the MPU-6050)
+    Wire.endTransmission(true);
   }
 
   void readMpu() {
@@ -84,7 +89,14 @@ public:
     gz = t | Wire.read(); // 0x47 (GYRO_ZOUT_H) & 0x48 (GYRO_ZOUT_L)
 
     if (ax == -1 && ay == -1 && az == -1 && gx == -1 && gy == -1 && gz  == -1) {
-      errorFn("Accel Disconnected");
+      errorFn(true);
+      errored = true;
+    } else {
+      errorFn(false);
+      if (errored) {
+        wakeup();
+      }
+      errored = false;
     }
 
     // calibrate gyro upon startup. SENSOR MUST BE HELD STILL (a few seconds)

@@ -26,15 +26,17 @@ Servo servo;
 PersistedValues values;
 
 Page pages[] = {
-  {.name = "Main Page", .drawFn = drawDefaultScreen, .executeFn = resetKnocks },
+  {.name = "Main Page", .drawFn = drawDefaultScreen, .executeFn = turnOff },
   {.name = "Trigger Angle", .drawFn = drawTriggerAngleScreen, .executeFn = saveNewAngleFn },
   {.name = "Bottom Angle", .drawFn = drawBottomAngleScreen, .executeFn = saveBottomAngleFn },
   {.name = "Deploy Angle", .drawFn = drawDeployScreen, .executeFn = saveDeployAngleFn },
   {.name = "Dwell Time", .drawFn = drawDwellTimeScreen, .executeFn = saveDwellTimeFn },
   {.name = "Factory Reset", .drawFn = drawFactoryReset, .executeFn = factoryReset },
   {.name = "Odometer", .drawFn = drawOdometer, .executeFn = stub },
-  {.name = "Error", .drawFn = drawError, .executeFn = reset } // Keep this last...
+  {.name = "Error", .drawFn = drawError, .executeFn = reset }, // Keep this last...
+  {.name = "Off", .drawFn = drawOff, .executeFn = turnOn }
 };
+
 const int numPages = sizeof(pages) / sizeof(Page);
 int currentPageNum = 0;
 Page& currentPage = pages[currentPageNum];
@@ -46,7 +48,7 @@ const int SERVO_PIN = 2;
 const int SERVO_MIN = 800;
 const int SERVO_MAX = 2400;
 
-const int ARM_UNDEPLOY_POS = 3;
+const int ARM_UNDEPLOY_POS = 4;
 const int LESS_THAN = 0;
 const int GREATER_THAN = 1;
 const int STOP_ACCEL = 500;
@@ -59,6 +61,7 @@ int totalKnocks = 0;
 bool goingDown = true;
 int menuAngle = 0;
 bool errorFound = false;
+bool on = true;
 
 void resetKnocks() {
   totalKnocks = 0;
@@ -169,15 +172,22 @@ void waitForPitch(float degs, int compare) {
 }
 
 void loop() {
-  blue();
-  waitForPitch(values.getBottomAngle()+1, GREATER_THAN);
-  red();
-  goingDown = false;
-  waitForPitch(values.getTriggerAngle()-1, LESS_THAN);
-  goingDown = true;
-  Serial.println("DEPLOY");
-  green();
-  knockCase();
+  if (on) {
+    blue();
+    waitForPitch(values.getBottomAngle()+1, GREATER_THAN);
+    red();
+    goingDown = false;
+    waitForPitch(values.getTriggerAngle()-1, LESS_THAN);
+    if (!on) {
+      return;
+    }
+    goingDown = true;
+    Serial.println("DEPLOY");
+    green();
+    knockCase();
+  } else {
+    readMpu();
+  }
 }
 
 void loopForMs(int sleepMs) {
@@ -290,7 +300,7 @@ void drawDeployScreen() {
   display.println("Hold menu button save");
   display.println("New Deploy Angle: ");
   display.setTextSize(2);
-  display.printf("%d\n", (int) (menuAngle * 1.5));
+  display.printf("%d\n", (int) (menuAngle * 2));
   display.setTextSize(1);  
   display.println("Saved Deploy Angle: ");
   display.setTextSize(2);
@@ -301,7 +311,7 @@ void drawDeployScreen() {
 }
 
 void saveDeployAngleFn() {
-  values.setDeployAngle( (int) (menuAngle * 1.5));
+  values.setDeployAngle( (int) (menuAngle * 2));
   wiggle();
 }
 
@@ -373,8 +383,13 @@ void shortPress() {
   if (errorFound) {
     return;
   }
+
+  if (!on) {
+    turnOn();
+    return;
+  }
   
-  if (currentPageNum + 2 >= numPages) {
+  if (currentPageNum + 3 >= numPages) {
     currentPageNum = 0;
   } else {
     currentPageNum++;
@@ -393,10 +408,14 @@ void wiggle() {
   loopForMs(200);
 }
 
-void errorFn(String error) {
-  Serial.println("MPU disconnected!");
-  currentPageNum = numPages - 1;
-  errorFound = true;
+void errorFn(bool error) {
+  errorFound = error;
+  if (error) {
+    currentPageNum = numPages - 2;
+    Serial.println("MPU disconnected!");
+  } else if (currentPageNum == numPages - 2){
+    currentPageNum = 0;
+  }
 }
 
 int toggleError = 0;
@@ -425,3 +444,27 @@ void drawError() {
 void reset() {
    ESP.restart();
 }
+
+void drawOff() {
+  display.setTextSize(1);             // Normal 1:1 pixel scale
+  display.setTextColor(INVERSE);        // Draw white text
+  display.setCursor(0,0);             // Start at top-left corner
+  // Yellow        
+  display.println("Press button to turn on");
+  display.println();
+  display.setTextSize(3);
+  display.printf("  OFF");
+}
+
+void turnOn() {
+   on = true;
+   currentPageNum = 0;
+   servo.attach(SERVO_PIN, SERVO_MIN, SERVO_MAX);
+}
+
+void turnOff() {
+   on = false;
+   currentPageNum = numPages - 1;
+   servo.detach();
+}
+
