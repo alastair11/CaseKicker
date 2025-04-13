@@ -30,7 +30,7 @@ Page pages[] = {
   {.name = "Trigger Angle", .drawFn = drawTriggerAngleScreen, .executeFn = saveNewAngleFn },
   {.name = "Bottom Angle", .drawFn = drawBottomAngleScreen, .executeFn = saveBottomAngleFn },
   {.name = "Deploy Angle", .drawFn = drawDeployScreen, .executeFn = saveDeployAngleFn },
-  {.name = "Dwell Time", .drawFn = drawDwellTimeScreen, .executeFn = saveDwellTimeFn },
+  {.name = "Deploy Time", .drawFn = drawDwellTimeScreen, .executeFn = saveDwellTimeFn },
   {.name = "Factory Reset", .drawFn = drawFactoryReset, .executeFn = factoryReset },
   {.name = "Odometer", .drawFn = drawOdometer, .executeFn = stub },
   {.name = "Error", .drawFn = drawError, .executeFn = reset }, // Keep this last...
@@ -70,6 +70,8 @@ void resetKnocks() {
 //************************************************************************
 
 void setup() {
+  Serial.begin(115200);
+  
   // Allow allocation of all timers
   ESP32PWM::allocateTimer(0);
   ESP32PWM::allocateTimer(1);
@@ -86,7 +88,6 @@ void setup() {
   buttonActions.setup();
 
   Wire1.begin(9, 10);
-  Serial.begin(115200);
   ws2812b.begin();
   ws2812b.clear();
 
@@ -291,6 +292,14 @@ void saveBottomAngleFn() {
   wiggle();
 }
 
+int deployAngle() {
+  int angle = menuAngle * 2;
+  if (angle > 180) {
+    angle = 180.0;
+  }
+  return (int) angle;
+}
+
 void drawDeployScreen() {
   display.setTextSize(1);             // Normal 1:1 pixel scale
   display.setTextColor(INVERSE);        // Draw white text
@@ -300,7 +309,7 @@ void drawDeployScreen() {
   display.println("Hold menu button save");
   display.println("New Deploy Angle: ");
   display.setTextSize(2);
-  display.printf("%d\n", (int) (menuAngle * 2));
+  display.printf("%d\n", deployAngle());
   display.setTextSize(1);  
   display.println("Saved Deploy Angle: ");
   display.setTextSize(2);
@@ -311,7 +320,7 @@ void drawDeployScreen() {
 }
 
 void saveDeployAngleFn() {
-  values.setDeployAngle( (int) (menuAngle * 2));
+  values.setDeployAngle(deployAngle());
   wiggle();
 }
 
@@ -320,7 +329,7 @@ void drawDwellTimeScreen() {
   display.setTextColor(INVERSE);        // Draw white text
   display.setCursor(0,0);             // Start at top-left corner
   // Yellow
-  display.println("-----DWELL TIME-----");
+  display.println("-----DEPLOY TIME-----");
   display.println("Hold menu button save");
   display.println("Current Time (ms): ");
   display.setTextSize(2);
@@ -445,7 +454,16 @@ void reset() {
    ESP.restart();
 }
 
+const int OFF_DRAWS = 30;
+int drawOffsCount = 0;
 void drawOff() {
+  if (drawOffsCount > OFF_DRAWS) {
+    display.clearDisplay();
+    return;
+  } else {
+    drawOffsCount++;
+  }
+
   display.setTextSize(1);             // Normal 1:1 pixel scale
   display.setTextColor(INVERSE);        // Draw white text
   display.setCursor(0,0);             // Start at top-left corner
@@ -460,11 +478,13 @@ void turnOn() {
    on = true;
    currentPageNum = 0;
    servo.attach(SERVO_PIN, SERVO_MIN, SERVO_MAX);
+   blue();
 }
 
 void turnOff() {
    on = false;
    currentPageNum = numPages - 1;
+   drawOffsCount = 0;
    servo.detach();
+   setColour(0, 0, 0);
 }
-

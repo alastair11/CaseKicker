@@ -32,6 +32,9 @@ public:
   float normalisedPitch;
   bool errored = false;
 
+  unsigned long now_ms, last_ms = 0; //millis() timers
+  unsigned long print_ms = 200; //print angles every "print_ms" milliseconds
+
   void (*errorFn)(bool);
 
   Mpu(void (*_errorFn)(bool)) {
@@ -166,6 +169,18 @@ public:
       pitch *= 180.0 / PI;
       roll *= 180.0 / PI;
       normalisedPitch = getNormalisedPitch() * -1;
+
+      now_ms = millis(); //time to print?
+      if (now_ms - last_ms >= print_ms) {
+        last_ms = now_ms;
+        // print angles for serial plotter...
+        //  Serial.print("ypr ");
+        Serial.print(yaw, 0);
+        Serial.print(", ");
+        Serial.print(pitch, 0);
+        Serial.print(", ");
+        Serial.println(roll, 0);
+      }
     }
   }
 
