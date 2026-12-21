@@ -205,7 +205,7 @@ public:
     xSemaphoreGive(updateLock);
     if (ok) {
       // Ask for a short connection interval (7.5-15 ms) so packets go through faster.
-      server->updateConnParams(server->getConnId(), 6, 12, 0, 400);
+      server->requestConnParams(server->getConnId(), 6, 12, 0, 400);
     }
     publishUpdateState(true);
     return ok;

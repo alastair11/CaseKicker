@@ -14,7 +14,7 @@
 
 // Bump this for every release. The app reads it from the kicker, and finds the same text inside an
 // update file to check that the file is Case Kicker firmware.
-#define FIRMWARE_VERSION "1.1.0"
+#define FIRMWARE_VERSION "1.2.0"
 const char FIRMWARE_ID[] = "CASEKICKER-FW:" FIRMWARE_VERSION ";";
 
 #define PIN_WS2812B 21  // The ESP32 pin GPIO16 connected to WS2812B
@@ -60,7 +60,6 @@ const int SERVO_MAX = 2400;
 const int ARM_UNDEPLOY_POS = 4;
 const int LESS_THAN = 0;
 const int GREATER_THAN = 1;
-const int STOP_ACCEL = 500;
 
 const unsigned long print_ms = 100; //print angles every "print_ms" milliseconds
 unsigned long now_ms, last_ms = 0; //millis() timers
@@ -72,6 +71,7 @@ int menuAngle = 0;
 bool errorFound = false;
 bool on = true;
 bool restartCycle = false;  // set when the angles change, so loop() starts again with the new ones
+bool kicking = false;       // the kicker arm is out
 
 void resetKnocks() {
   totalKnocks = 0;
@@ -104,12 +104,19 @@ void setup() {
     Serial.println(F("SSD1306 allocation failed"));
     for(;;); // Don't proceed, loop forever
   }
-  drawCalibrating();
+  drawCalibrating(false);
   orange();
 
-  // Gyro calibration, then the arm-up reference all arm angles are measured from.
+  // Gyro calibration, then the arm-up reference all arm angles are measured from. If the arm won't
+  // keep still, ask for that and try again; on the third try take the position as it is.
   mpu.setup();
-  if (mpu.captureArmUp()) {
+  ArmCapture capture = mpu.captureArmUp(false);
+  for (int tries = 1; capture == ARM_MOVING && tries < 3; tries++) {
+    Serial.println("Arm moving during calibration, trying again");
+    drawCalibrating(true);
+    capture = mpu.captureArmUp(tries == 2);
+  }
+  if (capture == ARM_CAPTURED) {
     Serial.println("Arm up position captured");
   } else {
     Serial.println("Arm up position NOT captured: sensor not responding");
@@ -118,7 +125,7 @@ void setup() {
 
   servo.attach(SERVO_PIN, SERVO_MIN, SERVO_MAX);
   setServoPosition(ARM_UNDEPLOY_POS);
-  delay(values.getDwellTime());
+  loopForMs(values.getDwellTime());
   Serial.println("UNDEPLOY");
 
   Serial.printf("New Trigger Angle Loaded: %.4f\n", values.getTriggerAngle());
@@ -142,43 +149,51 @@ void markFirmwareGood() {
   }
 }
 
+// Swings the kicker arm out and back. The sensor keeps being read throughout (so the arm angle stays
+// current), but the buttons and firmware updates wait until the kick is over.
 void knockCase() {
-  //servo.attach(SERVO_PIN, SERVO_MIN, SERVO_MAX);
   Serial.println("DEPLOY");
   totalKnocks++;
+  kicking = true;
 
   values.increaseTotalCount();
-  int stepSize = 5;
+  const int stepSize = 5;
 
-  
-  if (values.getDwellTime() > 990) { 
-      off();
-    int totalTime = values.getDeployAngle() * 2;
+  if (values.getDwellTime() > 990) {
+    // Full speed: straight out
     setServoPosition(values.getDeployAngle());
-    loopForMs(totalTime);
+    loopForMs(values.getDeployAngle() * 2);
   } else {
-    int steps = values.getDeployAngle() / stepSize;
-    float stepTime = stepSize * 2 + (int)(40.0f * ((1000.0f - values.getDwellTime()) / 1000.0f));
-    Serial.printf("speed: %.4f\n", values.getTriggerAngle());
-    for (float i = 0 ; stepSize * (i + 1) <= values.getDeployAngle(); i++) {
-      setServoPosition(stepSize * (i + 1));
-      delay(stepTime);
+    // Slower: out in 5-degree steps, a little longer per step the lower the speed
+    int stepTime = stepSize * 2 + (int) (40.0f * ((1000.0f - values.getDwellTime()) / 1000.0f));
+    Serial.printf("Speed %d%%, %d ms per step\n", values.getDwellTime() / 10, stepTime);
+    for (int pos = stepSize; pos <= values.getDeployAngle(); pos += stepSize) {
+      setServoPosition(pos);
+      loopForMs(stepTime);
     }
     setServoPosition(values.getDeployAngle());
-    delay(stepTime);
+    loopForMs(stepTime);
   }
   setServoPosition(ARM_UNDEPLOY_POS);
+  kicking = false;
   Serial.println("UNDEPLOY");
-  //servo.detach();
 }
 
+const unsigned long DRAW_MS = 100;  // screen redraws 10 times a second; each one takes about 25 ms
+unsigned long lastDrawMs = 0;
+
+// One pass of everything that runs while waiting: sensor, buttons, Bluetooth and the screen.
 void readMpu() {
   mpu.readMpu();
-  buttonActions.idle();
+  if (!kicking) {
+    buttonActions.idle();
+  }
   bleIdle();
   menuAngle = abs((int) ((mpu.normalisedPitch / 130) * 100));
-  drawPage();
-
+  if (millis() - lastDrawMs >= DRAW_MS) {
+    lastDrawMs = millis();
+    drawPage();
+  }
 }
 
 void setColour(int r, int g, int b) {
@@ -206,24 +221,18 @@ void blue() {
   setColour(0, 0, 255);
 }
 
-void waitForStop() {
-  float total;
-  do {
-    readMpu();
-    total = abs(mpu.gx) + abs(mpu.gy) + abs(mpu.gz);
-  } while (total > STOP_ACCEL);
-}
-
+// Waits for the arm to pass an angle. Never finishes while the sensor is in error, so a disconnected
+// sensor can't re-arm or kick.
 void waitForPitch(float degs, int compare) {
   if (LESS_THAN == compare) {
     do {
       readMpu();
-    } while (!restartCycle && mpu.normalisedPitch < degs);
+    } while (!restartCycle && (errorFound || mpu.normalisedPitch < degs));
 
   } else {
     do {
       readMpu();
-    } while (!restartCycle && mpu.normalisedPitch > degs);
+    } while (!restartCycle && (errorFound || mpu.normalisedPitch > degs));
   }
 }
 
@@ -254,9 +263,9 @@ void loop() {
   }
 }
 
-void loopForMs(int sleepMs) {
-  int wakeUpTimeMs = millis() + sleepMs;
-  while(millis() < wakeUpTimeMs) {
+void loopForMs(unsigned long sleepMs) {
+  unsigned long start = millis();
+  while (millis() - start < sleepMs) {
     readMpu();
   }
 }
@@ -455,12 +464,12 @@ void factoryReset() {
   restartCycle = true;
 }
 
-void drawCalibrating() {
+void drawCalibrating(bool wasMoving) {
   display.clearDisplay();
   display.setTextColor(WHITE);
   display.setTextSize(1);             // top (yellow) band
   display.setCursor(0, 0);
-  display.println("Calibrating...");
+  display.println(wasMoving ? "Arm moved. Again..." : "Calibrating...");
   display.setTextSize(2);
   display.setCursor(0, 18);
   display.println("Leave arm");
@@ -504,6 +513,9 @@ void drawBluetooth() {
   display.setTextSize(1);
   if (ble.isOn()) {
     display.println(ble.getName());
+    // Where to find the app (21 characters fit on a line, so the address takes two)
+    display.println("alastair11.github.io");
+    display.print("/CaseKicker");
   }
 }
 
@@ -586,7 +598,7 @@ void bleIdle() {
   if (!ble.isOn()) {
     return;
   }
-  if (ble.updateState() == UPDATE_WAITING) {
+  if (!kicking && ble.updateState() == UPDATE_WAITING) {
     runFirmwareUpdate();  // only returns if the update did not happen
     lastBleSettingsMs = 0;
   }
@@ -815,7 +827,7 @@ void longPress() {
     updateButton = LONG_BUTTON;
     return;
   }
-  indicatorTime = 10;
+  indicatorTime = 4;  // redraws (0.4 s) to show the saved value highlighted
   pages[currentPageNum].executeFn();
 }
 
@@ -841,15 +853,15 @@ void drawError() {
   display.setTextSize(2);             // Normal 1:1 pixel scale
   display.setCursor(0,0);             // Start at top-left corner
   // Yellow   
-  toggleError--;     
-  if (toggleError > 10) {
+  toggleError--;      // blinks: 3 redraws on, 3 off
+  if (toggleError > 3) {
     display.setTextColor(BLACK, WHITE); 
     red();
   } else if (toggleError > 0) {
     display.setTextColor(INVERSE);
     off();
   } else {
-    toggleError = 20;
+    toggleError = 6;
   }
   display.println("   ERROR  ");
   display.setTextSize(1);
@@ -863,7 +875,7 @@ void reset() {
    ESP.restart();
 }
 
-const int OFF_DRAWS = 30;
+const int OFF_DRAWS = 10;  // redraws (1 s) showing OFF before the screen goes blank
 int drawOffsCount = 0;
 void drawOff() {
   if (drawOffsCount > OFF_DRAWS) {
