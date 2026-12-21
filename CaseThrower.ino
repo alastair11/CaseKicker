@@ -14,7 +14,7 @@
 
 // Bump this for every release. The app reads it from the kicker, and finds the same text inside an
 // update file to check that the file is Case Kicker firmware.
-#define FIRMWARE_VERSION "1.3.0"
+#define FIRMWARE_VERSION "1.3.1"
 const char FIRMWARE_ID[] = "CASEKICKER-FW:" FIRMWARE_VERSION ";";
 
 #define PIN_WS2812B 21  // The ESP32 pin GPIO16 connected to WS2812B
@@ -110,6 +110,9 @@ void setup() {
   // Gyro calibration, then the arm-up reference all arm angles are measured from. If the arm won't
   // keep still, ask for that and try again; on the third try take the position as it is.
   mpu.setup();
+  // Screen and sensor are working: keep this firmware if it's new. Done before the arm-up
+  // calibration, which can take a while, so restarting the kicker then can't undo an update.
+  markFirmwareGood();
   ArmCapture capture = mpu.captureArmUp(false);
   for (int tries = 1; capture == ARM_MOVING && tries < 3; tries++) {
     Serial.println("Arm moving during calibration, trying again");
@@ -131,11 +134,11 @@ void setup() {
   Serial.printf("New Trigger Angle Loaded: %.4f\n", values.getTriggerAngle());
   Serial.printf("Total Count: %d\n", values.getTotalCount());
   Serial.println(FIRMWARE_ID);
-  markFirmwareGood();
 }
 
-// After a Bluetooth update the new firmware is on trial: if it crashes or hangs before getting here,
-// the next restart goes back to the previous firmware. Reaching the end of setup() keeps it.
+// After a Bluetooth update the new firmware is on trial: if it crashes or hangs before setup() calls
+// markFirmwareGood() (once the screen and sensor are working), the next restart goes back to the
+// previous firmware.
 extern "C" bool verifyRollbackLater() {
   return true;  // tells the Arduino core to leave the decision to markFirmwareGood()
 }
