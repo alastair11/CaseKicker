@@ -14,7 +14,7 @@
 
 // Bump this for every release. The app reads it from the kicker, and finds the same text inside an
 // update file to check that the file is Case Kicker firmware.
-#define FIRMWARE_VERSION "1.3.1"
+#define FIRMWARE_VERSION "1.3.2"
 const char FIRMWARE_ID[] = "CASEKICKER-FW:" FIRMWARE_VERSION ";";
 
 #define PIN_WS2812B 21  // The ESP32 pin GPIO16 connected to WS2812B
@@ -81,6 +81,12 @@ void resetKnocks() {
 
 void setup() {
   Serial.begin(115200);
+#if ARDUINO_USB_CDC_ON_BOOT
+  // Never wait to send log output. Over USB, once a terminal has opened the port and closed it, the
+  // computer stops reading but stays connected, and each print would wait up to 2 seconds for room:
+  // the whole kicker slows to a crawl. With no wait, lines nobody reads are simply dropped.
+  Serial.setTxTimeoutMs(0);
+#endif
   
   // Allow allocation of all timers
   ESP32PWM::allocateTimer(0);
