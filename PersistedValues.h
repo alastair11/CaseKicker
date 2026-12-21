@@ -3,12 +3,7 @@
 
 // include library to read and write from flash memory
 #include <EEPROM.h>
-#include "Mpu.h"  // ARM_UP_ANGLE
 #include "Presses.h"
-
-// Default angles, measured from the arm-up (power-on) position, which reads ARM_UP_ANGLE.
-#define DEFAULT_TRIGGER_BELOW_UP 3   // kick once the arm is back within this many degrees of up
-#define DEFAULT_BOTTOM_BELOW_UP 60   // re-arm once the arm has come down this many degrees
 
 class PersistedValues {
 public:
@@ -36,19 +31,22 @@ public:
     if (totalCount == 0xFFFFFFFF) {
       resetValues();
       setTotalCount(0);
-    } else if (angleScheme != ANGLE_SCHEME_ARM_UP) {
-      // Angles saved by older firmware were measured a different way: replace them, keep the rest.
-      Serial.println("Updating saved angles for the arm-up scheme");
-      resetArmAngles();
+    } else if (angleScheme == ANGLE_SCHEME_ARM_UP) {
+      // Firmware 1.1-1.3 (and 2.0) measure angles from the arm-up position, so its saved angles
+      // mean something else here: go back to the press's starting angles, keep everything else.
+      Serial.println("Saved angles were from arm-up firmware: using the press's starting angles");
+      resetPressAngles();
+    } else if (angleScheme != ANGLE_SCHEME_FIXED) {
+      // Firmware 1.0 saved fixed angles already (it didn't record the scheme): keep them.
+      saveAngleScheme();
     }
   }
 
-  void resetArmAngles() {
-    setTriggerAngle(ARM_UP_ANGLE - DEFAULT_TRIGGER_BELOW_UP);
-    setBottomAngle(ARM_UP_ANGLE - DEFAULT_BOTTOM_BELOW_UP);
-    angleScheme = ANGLE_SCHEME_ARM_UP;
-    EEPROM.put(ANGLE_SCHEME_ADDR, angleScheme);
-    EEPROM.commit();
+  // Kick and re-arm angles back to the press's starting values.
+  void resetPressAngles() {
+    setTriggerAngle(getPress().defaultTrigger);
+    setBottomAngle(DEFAULT_BOTTOM_ANGLE);
+    saveAngleScheme();
   }
 
   void resetValues() {
@@ -56,7 +54,7 @@ public:
     EEPROM.commit();
 
     setDeployAngle(getPress().defaultDeploy);
-    resetArmAngles();
+    resetPressAngles();
     setDwellTime(1000);
   }
 
@@ -78,6 +76,7 @@ public:
     EEPROM.put(PRESS_MODEL_ADDR, pressModel);
     EEPROM.commit();
     setDeployAngle(getPress().defaultDeploy);
+    resetPressAngles();
   }
 
   void setTriggerAngle(float triggerAngle) {
@@ -139,7 +138,15 @@ public:
   }
 
 private:
-  static const uint32_t ANGLE_SCHEME_ARM_UP = 0xA4A00002;
+  // Which way the saved trigger/bottom angles were measured.
+  static const uint32_t ANGLE_SCHEME_FIXED = 0xA4A00001;  // sensor tilt, sensor on the back of the arm
+  static const uint32_t ANGLE_SCHEME_ARM_UP = 0xA4A00002; // from the arm-up position (1.1-1.3, 2.0)
+
+  void saveAngleScheme() {
+    angleScheme = ANGLE_SCHEME_FIXED;
+    EEPROM.put(ANGLE_SCHEME_ADDR, angleScheme);
+    EEPROM.commit();
+  }
 
   float triggerAngle;
   float bottomAngle;

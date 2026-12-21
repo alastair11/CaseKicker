@@ -14,7 +14,7 @@
 
 // Bump this for every release. The app reads it from the kicker, and finds the same text inside an
 // update file to check that the file is Case Kicker firmware.
-#define FIRMWARE_VERSION "1.3.2"
+#define FIRMWARE_VERSION "1.4.0"
 const char FIRMWARE_ID[] = "CASEKICKER-FW:" FIRMWARE_VERSION ";";
 
 #define PIN_WS2812B 21  // The ESP32 pin GPIO16 connected to WS2812B
@@ -35,12 +35,12 @@ BleLink ble;
 
 Page pages[] = {
   {.name = "Main Page", .drawFn = drawDefaultScreen, .executeFn = turnOff },
-  {.name = "Bluetooth", .drawFn = drawBluetooth, .executeFn = toggleBluetooth },
   {.name = "Trigger Angle", .drawFn = drawTriggerAngleScreen, .executeFn = saveNewAngleFn },
   {.name = "Bottom Angle", .drawFn = drawBottomAngleScreen, .executeFn = saveBottomAngleFn },
   {.name = "Deploy Angle", .drawFn = drawDeployScreen, .executeFn = saveDeployAngleFn },
   {.name = "Deploy Time", .drawFn = drawDwellTimeScreen, .executeFn = saveDwellTimeFn },
   {.name = "Factory Reset", .drawFn = drawFactoryReset, .executeFn = factoryReset },
+  {.name = "Bluetooth", .drawFn = drawBluetooth, .executeFn = toggleBluetooth },
   {.name = "Odometer", .drawFn = drawOdometer, .executeFn = stub },
   {.name = "Error", .drawFn = drawError, .executeFn = reset }, // Keep this last...
   {.name = "Off", .drawFn = drawOff, .executeFn = turnOn }
@@ -110,26 +110,13 @@ void setup() {
     Serial.println(F("SSD1306 allocation failed"));
     for(;;); // Don't proceed, loop forever
   }
-  drawCalibrating(false);
+  drawCalibrating();
   orange();
 
-  // Gyro calibration, then the arm-up reference all arm angles are measured from. If the arm won't
-  // keep still, ask for that and try again; on the third try take the position as it is.
+  // Gyro calibration (the press must be still for about a second), then the angle filter settles.
   mpu.setup();
-  // Screen and sensor are working: keep this firmware if it's new. Done before the arm-up
-  // calibration, which can take a while, so restarting the kicker then can't undo an update.
+  // Screen and sensor are working: keep this firmware if it's new.
   markFirmwareGood();
-  ArmCapture capture = mpu.captureArmUp(false);
-  for (int tries = 1; capture == ARM_MOVING && tries < 3; tries++) {
-    Serial.println("Arm moving during calibration, trying again");
-    drawCalibrating(true);
-    capture = mpu.captureArmUp(tries == 2);
-  }
-  if (capture == ARM_CAPTURED) {
-    Serial.println("Arm up position captured");
-  } else {
-    Serial.println("Arm up position NOT captured: sensor not responding");
-  }
   buttonActions.setup();
 
   servo.attach(SERVO_PIN, SERVO_MIN, SERVO_MAX);
@@ -473,18 +460,17 @@ void factoryReset() {
   restartCycle = true;
 }
 
-void drawCalibrating(bool wasMoving) {
+void drawCalibrating() {
   display.clearDisplay();
   display.setTextColor(WHITE);
   display.setTextSize(1);             // top (yellow) band
   display.setCursor(0, 0);
-  display.println(wasMoving ? "Arm moved. Again..." : "Calibrating...");
+  display.println("Calibrating...");
   display.setTextSize(2);
   display.setCursor(0, 18);
-  display.println("Leave arm");
-  display.println("   UP!");
-  display.setTextSize(1);
-  display.println("and keep it still.");
+  display.println("Keep the");
+  display.println("press");
+  display.println("still.");
   display.display();
 }
 
@@ -539,9 +525,9 @@ void toggleBluetooth() {
 
 void buildSettingsJson(char* out, size_t size) {
   int n = snprintf(out, size,
-    "{\"seq\":%u,\"up\":%.1f,\"press\":%d,\"trigger\":%.1f,\"bottom\":%.1f,\"deploy\":%d,"
+    "{\"seq\":%u,\"angles\":\"fixed\",\"press\":%d,\"trigger\":%.1f,\"bottom\":%.1f,\"deploy\":%d,"
     "\"maxDeploy\":%d,\"speed\":%u,\"total\":%u,\"kicks\":%d,\"fw\":\"%s\",\"fwMax\":%u,\"presses\":[",
-    bleCommandCount, ARM_UP_ANGLE, values.getPressModel(), values.getTriggerAngle(), values.getBottomAngle(),
+    bleCommandCount, values.getPressModel(), values.getTriggerAngle(), values.getBottomAngle(),
     values.getDeployAngle(), values.getPress().maxDeploy, values.getDwellTime() / 10, values.getTotalCount(),
     totalKnocks, FIRMWARE_VERSION, firmwareSlotSize());
   for (int i = 0; i < NUM_PRESS_MODELS && n < (int) size; i++) {
@@ -625,7 +611,7 @@ void bleIdle() {
   }
   if (now - lastBleStatusMs >= BLE_STATUS_MS) {
     lastBleStatusMs = now;
-    uint8_t flags = (!goingDown ? 1 : 0) | (mpu.axisKnown ? 2 : 0) | (on ? 4 : 0);
+    uint8_t flags = (!goingDown ? 1 : 0) | 2 | (on ? 4 : 0);  // bit1: angle ready (always, with fixed angles)
     ble.notifyStatus(mpu.normalisedPitch, flags, (uint16_t) totalKnocks);
   }
 }
@@ -743,7 +729,7 @@ void runFirmwareUpdate() {
     drawUpdateMessage("Checking", "", "");
     if (ble.finishUpdate()) {
       Serial.println("Firmware update done, restarting");
-      drawUpdateMessage("Done!", "Restarting.", "Leave the arm UP.");
+      drawUpdateMessage("Done!", "Restarting.", "Keep the press still.");
       delay(2000);  // lets the app see that it worked
       ESP.restart();
     }

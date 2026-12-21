@@ -6,7 +6,8 @@
 // One service with three characteristics:
 //   STATUS   (notify, 8 bytes, ~20 times a second)
 //              float32 arm angle (little endian), uint8 flags, uint8 reserved, uint16 session kicks
-//              flags: bit0 = armed (arm has been down, waiting to kick), bit1 = arm pivot learned,
+//              flags: bit0 = armed (arm has been down, waiting to kick), bit1 = angle ready (always set
+//                     with fixed angles; on 2.0, once the arm pivot has been learned),
 //                     bit2 = kicker on
 //   SETTINGS (read, JSON) all settings plus the list of presses
 //   COMMAND  (write, JSON) any subset of settings to change, e.g. {"trigger":86.5} or {"press":2}

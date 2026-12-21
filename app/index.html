@@ -177,7 +177,7 @@
           <svg id="chart" width="100%" height="240" role="img" aria-label="Arm angle over the last 10 seconds"></svg>
           <div class="tooltip hidden" id="tip"></div>
         </div>
-        <p class="note">90&deg; is where the arm was when the kicker was switched on (arm up). Lower numbers are further down.</p>
+        <p class="note" id="angleNote">Higher numbers are further up.</p>
       </div>
     </div>
   </section>
@@ -212,7 +212,7 @@
       <div class="field">
         <label for="pressSel">Press model</label>
         <select id="pressSel"></select>
-        <p class="note">Changing the press also resets the deploy angle to that press's default.</p>
+        <p class="note" id="pressNote">Changing the press also resets the kick, re-arm and deploy angles to that press's starting values.</p>
       </div>
       <h2 style="margin-top:18px">Kicker arm</h2>
       <div class="field">
@@ -361,8 +361,8 @@ function parseUpdateState(v) {
 class DemoConnection extends UpdateStateMixin {
   constructor() {
     super();
-    this.s = { seq: 0, up: 90, press: 0, trigger: 87, bottom: 30, deploy: 140, maxDeploy: 180, speed: 100,
-               total: 759, kicks: 0, fw: "1.1.0", fwMax: 1310720, presses: ["Lee Challenger", "Redding Boss 2", "Redding T7",
+    this.s = { seq: 0, angles: "fixed", press: 0, trigger: 93, bottom: 20, deploy: 140, maxDeploy: 180, speed: 100,
+               total: 759, kicks: 0, fw: "1.4.0", fwMax: 1310720, presses: ["Lee Challenger", "Redding Boss 2", "Redding T7",
                "Hornady Classic", "RCBS Rock Chucker", "RCBS Turret"] };
     this.armed = false; this.t0 = performance.now();
     this.initUpdateState();
@@ -398,7 +398,8 @@ class DemoConnection extends UpdateStateMixin {
       else if (u < 0.5) below = 68;
       else if (u < 0.85) below = 68 * (1 + Math.cos(Math.PI * (u - 0.5) / 0.35)) / 2;
       else below = 0;
-      const angle = this.s.up - below + (Math.random() - 0.5) * 0.6;
+      const top = Math.max(100, this.s.trigger + 7), depth = top - 12;  // arm up, and how far it travels
+      const angle = top - below * depth / 68 + (Math.random() - 0.5) * 0.6;
       if (!this.armed && angle <= this.s.bottom + 1) this.armed = true;
       if (this.armed && angle >= this.s.trigger - 1) { this.armed = false; this.s.kicks++; this.s.total++; }
       onStatus(angle, (this.armed ? 1 : 0) | 2 | 4, this.s.kicks);
@@ -406,7 +407,10 @@ class DemoConnection extends UpdateStateMixin {
   }
   async readSettings() { return JSON.parse(JSON.stringify(this.s)); }
   async send(obj) {
-    if ("press" in obj) { this.s.press = obj.press; this.s.deploy = [140,140,140,150,120,140][obj.press]; this.s.maxDeploy = [180,180,180,180,120,160][obj.press]; }
+    if ("press" in obj) {
+      this.s.press = obj.press; this.s.deploy = [140,140,140,150,120,140][obj.press]; this.s.maxDeploy = [180,180,180,180,120,160][obj.press];
+      this.s.trigger = [93,89,89,105,117,110][obj.press]; this.s.bottom = 20;
+    }
     const tr = "trigger" in obj ? obj.trigger : this.s.trigger, bo = "bottom" in obj ? obj.bottom : this.s.bottom;
     if (tr > bo + 5) { this.s.trigger = tr; this.s.bottom = bo; }
     if ("deploy" in obj) this.s.deploy = Math.max(0, Math.min(this.s.maxDeploy, obj.deploy));
@@ -502,7 +506,16 @@ async function sendChange(obj, msgEl) {
 
 function showSettings() {
   const s = settings; if (!s) return;
-  const lo = Math.floor(Math.min(s.bottom, s.up - 90) / 5) * 5, hi = Math.ceil((s.up + 10) / 5) * 5;
+  // Firmware 1.4 sends fixed angles (sensor tilt); 1.1-1.3 and 2.0 send "up", the arm-up angle.
+  const armUp = armUpAngles();
+  const lo = armUp ? Math.floor(Math.min(s.bottom, s.up - 90) / 5) * 5 : Math.floor(Math.min(s.bottom - 10, 0) / 5) * 5;
+  const hi = armUp ? Math.ceil((s.up + 10) / 5) * 5 : Math.ceil(Math.max(s.trigger + 15, 130) / 5) * 5;
+  $("angleNote").textContent = armUp
+    ? `${s.up}\u00b0 is where the arm was when the kicker was switched on (arm up). Lower numbers are further down.`
+    : "Angles are the tilt of the sensor on the back of the arm: higher numbers are further up.";
+  $("pressNote").textContent = armUp
+    ? "Changing the press also resets the deploy angle to that press's default."
+    : "Changing the press also resets the kick, re-arm and deploy angles to that press's starting values.";
   for (const [k, help] of [["trigger", "triggerHelp"], ["bottom", "bottomHelp"]]) {
     $(k + "Range").min = lo; $(k + "Range").max = hi;
     $(k + "Range").value = s[k]; $(k + "Num").value = s[k].toFixed(1);
@@ -519,7 +532,10 @@ function showSettings() {
   $("speedRange").value = s.speed; $("speedNum").value = s.speed;
 }
 
+const armUpAngles = () => !!settings && typeof settings.up === "number";
+
 function belowUp(a) {
+  if (!armUpAngles()) return "";
   const d = settings.up - a;
   return Math.abs(d) < 0.05 ? "(at arm up)" : d > 0 ? `(${d.toFixed(1)}\u00b0 below arm up)` : `(${(-d).toFixed(1)}\u00b0 above arm up)`;
 }
@@ -542,7 +558,8 @@ $("triggerHere").onclick = () => live.angle !== null && sendChange({ trigger: +l
 $("bottomHere").onclick = () => live.angle !== null && sendChange({ bottom: +live.angle.toFixed(1) }, $("firingMsg"));
 $("pressSel").onchange = e => {
   const name = e.target.selectedOptions[0].text;
-  if (confirm(`Change the press to ${name}? The deploy angle will be reset to its default.`)) {
+  const what = armUpAngles() ? "The deploy angle will be reset to its default." : "The kick, re-arm and deploy angles will be reset to its starting values.";
+  if (confirm(`Change the press to ${name}? ${what}`)) {
     sendChange({ press: +e.target.value }, $("pressMsg"));
   } else showSettings();
 };
@@ -765,7 +782,7 @@ async function installFirmware() {
     u = await conn.waitFor(u => u.state === UPD.DONE || u.state === UPD.FAILED, 20000);
     if (failed(u)) throw new UpdateFailure(reason(u));
     $("fwBar").style.width = "100%";
-    setFwMsg(`Installed ${fw.version}. The kicker is restarting: leave the press arm up while it calibrates. ` +
+    setFwMsg(`Installed ${fw.version}. The kicker is restarting: keep the press still while it calibrates. ` +
              `Then turn Bluetooth on again on the kicker to reconnect.`, "ok");
     if (conn instanceof DemoConnection) { conn.s.fw = fw.version; setTimeout(() => conn.setUpdateState({ ...conn.upd, state: UPD.IDLE }), 1000); }
   } catch (e) {
@@ -800,15 +817,20 @@ const css = v => getComputedStyle(document.documentElement).getPropertyValue(v).
 function drawGauge() {
   const g = $("gauge"); g.innerHTML = "";
   const cx = 70, cy = 150, r = 120;
-  const pt = (a, rr) => [cx + rr * Math.cos(a * Math.PI / 180), cy - rr * Math.sin(a * Math.PI / 180)];
+  // The arc shows 0-100 degrees of travel; fixed angles can go higher, so they are scaled to fit.
+  const span = !settings || armUpAngles() ? 100 : Math.max(100, Math.ceil((settings.trigger + 15) / 10) * 10);
+  const at = a => Math.max(-5, Math.min(105, a * 100 / span));
+  const pt = (a, rr) => [cx + rr * Math.cos(at(a) * Math.PI / 180), cy - rr * Math.sin(at(a) * Math.PI / 180)];
   // travel arc from 0 to 100 degrees
-  const [ax, ay] = pt(0, r), [bx, by] = pt(100, r);
+  const [ax, ay] = pt(0, r), [bx, by] = pt(span, r);
   el("path", { d: `M${ax},${ay} A${r},${r} 0 0 0 ${bx},${by}`, fill: "none", stroke: css("--grid"), "stroke-width": 10, "stroke-linecap": "round" }, g);
   if (settings) {
     for (const [a, color, label] of [[settings.trigger, css("--series-2"), "kick"], [settings.bottom, css("--text-secondary"), "re-arm"]]) {
-      const [x1, y1] = pt(a, r - 12), [x2, y2] = pt(a, r + 8), [tx, ty] = pt(a, r + 14);
+      const [x1, y1] = pt(a, r - 12), [x2, y2] = pt(a, r + 8);
       el("line", { x1, y1, x2, y2, stroke: color, "stroke-width": 3, "stroke-linecap": "round" }, g);
-      const t = el("text", { x: tx, y: ty + 4, "text-anchor": a > 80 ? "middle" : "start" }, g);
+      // Labels near the top go above the mark; lower ones go inside the arc so they don't run off the edge.
+      const high = at(a) > 60, [tx, ty] = pt(a, high ? r + 14 : r - 18);
+      const t = el("text", { x: tx, y: ty + 4, "text-anchor": high ? "middle" : "end" }, g);
       t.textContent = label;
     }
   }
@@ -826,7 +848,8 @@ function drawChart() {
   const W = svg.clientWidth || 600, H = 240, L = 36, R = 64, T = 10, B = 24;
   const now = performance.now();
   const vals = samples.map(s => s.a);
-  let lo = Math.min(...vals, settings ? settings.bottom : 20), hi = Math.max(...vals, settings ? settings.up : 90);
+  const top = !settings ? 90 : armUpAngles() ? settings.up : settings.trigger + 5;
+  let lo = Math.min(...vals, settings ? settings.bottom : 20), hi = Math.max(...vals, top);
   lo = Math.floor((lo - 5) / 10) * 10; hi = Math.ceil((hi + 5) / 10) * 10;
   if (!isFinite(lo)) { lo = 10; hi = 100; }
   const x = t => L + (W - L - R) * (1 - (now - t) / WINDOW_MS);
