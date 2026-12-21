@@ -263,8 +263,9 @@
     <div class="progress hidden" id="fwProgress"><div class="bar" id="fwBar"></div></div>
     <div class="msg" id="fwMsg"></div>
     <p class="note">
-      For safety, the kicker asks first: hold its button to approve the update. Kicking stops while it installs.
+      Kicking stops while it installs, and a press of the kicker's button cancels it.
       If anything goes wrong part way, the kicker keeps its current firmware. Settings and counts are kept.
+      (Kickers on firmware 1.2.0 or earlier also ask you to hold their button to approve the update.)
     </p>
   </section>
   </fieldset>
@@ -368,12 +369,12 @@ class DemoConnection extends UpdateStateMixin {
     this.setUpdateState({ state: UPD.IDLE, error: 0, chunk: 495, received: 0, size: 0 });
   }
   get canUpdate() { return true; }
-  // A pretend kicker: approves by itself after a moment, as if someone held its button.
+  // A pretend kicker: starts receiving a moment after it's asked.
   async updateWrite(b) {
     const u = { ...this.upd }, view = new DataView(b.buffer, b.byteOffset, b.byteLength);
     if (b[0] === 1 && u.state === UPD.IDLE) {
       Object.assign(u, { state: UPD.WAITING, error: 0, received: 0, size: view.getUint32(1, true) });
-      setTimeout(() => { if (this.upd.state === UPD.WAITING) this.setUpdateState({ ...this.upd, state: UPD.RECEIVING }); }, 3000);
+      setTimeout(() => { if (this.upd.state === UPD.WAITING) this.setUpdateState({ ...this.upd, state: UPD.RECEIVING }); }, 200);
     } else if (b[0] === 2 && u.state === UPD.RECEIVING) {
       await new Promise(r => setTimeout(r, 4));
       u.received += b.length - 5;
@@ -550,8 +551,8 @@ $("demoBtn").onclick = () => connect(true);
 
 // ---------------------------------------------------------------- firmware update
 const UPDATE_ERRORS = {
-  1: "It was cancelled with the button on the kicker.",
-  2: "It timed out: nobody held the button on the kicker, or the data stopped coming.",
+  1: "It was cancelled with the button on the kicker. (On firmware 1.2.0 or earlier a short press cancels: hold the button for a second to approve.)",
+  2: "It timed out: the data stopped coming, or (on firmware 1.2.0 or earlier) nobody held the button on the kicker.",
   3: "The file is too big for this kicker.",
   4: "The kicker couldn't write the update.",
   5: "The kicker checked the file and it isn't valid firmware for it.",
@@ -705,7 +706,7 @@ async function installFirmware() {
   const note = !installed ? ""
     : fw.version === installed ? "\n\nThis version is already installed. It will be installed again."
     : cmpVersion(fw.version, installed) < 0 ? `\n\nThis is older than the installed version (${installed}).` : "";
-  if (!confirm(`Install firmware ${fw.version} on ${conn.name}?${note}\n\nYou'll need to hold the button on the kicker to approve it. Keep this page open until it finishes.`)) return;
+  if (!confirm(`Install firmware ${fw.version} on ${conn.name}?${note}\n\nKicking stops while it installs. Keep this page open until it finishes.`)) return;
   updating = true; cancelRequested = false;
   $("controls").disabled = true;
   $("fwFile").disabled = true;
@@ -717,7 +718,7 @@ async function installFirmware() {
   const failed = u => u.state === UPD.FAILED;
   const reason = u => UPDATE_ERRORS[u.error] || "The kicker stopped the update.";
   try {
-    // 1. Ask, and wait for someone to hold the button on the kicker.
+    // 1. Ask the kicker to start.
     if (conn.upd && conn.upd.state !== UPD.IDLE) {
       await conn.waitFor(u => u.state === UPD.IDLE, 5000).catch(() => {
         throw new UpdateFailure("The kicker is busy. Wait a few seconds and try again.");
@@ -728,8 +729,17 @@ async function installFirmware() {
     await conn.waitFor(u => u.state !== UPD.IDLE, 4000).catch(e => {
       throw e.message === "timeout" ? new UpdateFailure("The kicker didn't answer. Wait a few seconds and try again.") : e;
     });
-    setFwMsg("Now hold the button on the kicker to approve the update. It cancels itself after 60 seconds.");
-    let u = await conn.waitFor(u => u.state !== UPD.WAITING, 65000);
+    setFwMsg("Starting...");
+    // It starts straight away (or after a kick in progress). Firmware 1.2.0 and earlier wait for a button hold.
+    let u = await conn.waitFor(u => u.state !== UPD.WAITING, 2000).catch(e => {
+      if (e.message !== "timeout") throw e;
+      return null;
+    });
+    if (!u) {
+      setFwMsg("Hold the button on the kicker for a second to approve the update. Don't just press it: that cancels. " +
+               "(Firmware 1.2.0 and earlier ask for this; later versions don't.) It cancels itself after 60 seconds.");
+      u = await conn.waitFor(u => u.state !== UPD.WAITING, 65000);
+    }
     if (failed(u)) throw new UpdateFailure(reason(u));
 
     // 2. Send the file in order, one packet at a time.

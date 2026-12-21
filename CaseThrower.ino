@@ -14,7 +14,7 @@
 
 // Bump this for every release. The app reads it from the kicker, and finds the same text inside an
 // update file to check that the file is Case Kicker firmware.
-#define FIRMWARE_VERSION "1.2.0"
+#define FIRMWARE_VERSION "1.3.0"
 const char FIRMWARE_ID[] = "CASEKICKER-FW:" FIRMWARE_VERSION ";";
 
 #define PIN_WS2812B 21  // The ESP32 pin GPIO16 connected to WS2812B
@@ -624,11 +624,9 @@ void bleIdle() {
 //************************************************************************
 // Firmware update over Bluetooth
 
-const unsigned long UPDATE_APPROVE_MS = 60000;  // time to hold the button before the request lapses
-const unsigned long UPDATE_STALL_MS = 20000;    // give up if no data arrives for this long
-enum UpdateButton { NO_BUTTON, SHORT_BUTTON, LONG_BUTTON };
-bool updating = false;                 // the buttons go to the update screens, not the menu
-UpdateButton updateButton = NO_BUTTON;
+const unsigned long UPDATE_STALL_MS = 20000;  // give up if no data arrives for this long
+bool updating = false;           // the button cancels the update instead of working the menu
+bool updateCancelPressed = false;
 
 uint32_t firmwareSlotSize() {
   const esp_partition_t* slot = esp_ota_get_next_update_partition(NULL);
@@ -641,18 +639,6 @@ void drawUpdateHeader() {
   display.setTextColor(WHITE);
   display.setCursor(0, 0);
   display.println("---FIRMWARE UPDATE---");
-}
-
-void drawUpdateApproval(unsigned long msLeft) {
-  drawUpdateHeader();
-  display.println("The app wants to");
-  display.printf("install %u KB.\n", (unsigned) (ble.updateSize() / 1024));
-  display.println();
-  display.println("Hold button: install");
-  display.println("Press button: cancel");
-  display.println();
-  display.printf("Cancels in %lus", msLeft / 1000);
-  display.display();
 }
 
 void drawUpdateProgress() {
@@ -711,8 +697,9 @@ void updateIdle() {
   delay(2);
 }
 
-// Runs the whole update: approval on the kicker, receiving, checking, restart.
-// Kicking stops while it runs. Returns only if the update did not happen.
+// Runs the whole update: receiving, checking, restart. It starts as soon as the app asks (Bluetooth
+// is off unless someone turns it on at the kicker). Kicking stops while it runs; a press of the
+// button cancels it. Returns only if the update did not happen.
 void runFirmwareUpdate() {
   Serial.printf("Firmware update requested: %u bytes\n", ble.updateSize());
   if (on) {
@@ -720,38 +707,18 @@ void runFirmwareUpdate() {
   }
   orange();
   updating = true;
-  updateButton = NO_BUTTON;
+  updateCancelPressed = false;
+  unsigned long lastDrawMs = 0;
 
-  // 1. Someone at the kicker has to approve it.
-  unsigned long askedMs = millis(), lastDrawMs = 0;
-  bool approved = false;
-  while (ble.updateState() == UPDATE_WAITING) {
-    updateIdle();
-    unsigned long waited = millis() - askedMs;
-    if (!ble.isConnected()) {
-      ble.failUpdate(UPDATE_DISCONNECTED);
-    } else if (updateButton == SHORT_BUTTON) {
-      ble.failUpdate(UPDATE_DECLINED);
-    } else if (waited >= UPDATE_APPROVE_MS) {
-      ble.failUpdate(UPDATE_TIMED_OUT);
-    } else if (updateButton == LONG_BUTTON) {
-      approved = ble.startUpdate();
-      break;
-    } else if (millis() - lastDrawMs > 250) {
-      lastDrawMs = millis();
-      drawUpdateApproval(UPDATE_APPROVE_MS - waited);
-    }
-  }
-
-  // 2. Receive the image. The Bluetooth task writes it to flash as it arrives.
-  if (approved) {
-    Serial.println("Firmware update approved");
-    updateButton = NO_BUTTON;
+  // 1. Open the spare firmware slot and let the data in.
+  if (ble.startUpdate()) {
+    // 2. Receive the image. The Bluetooth task writes it to flash as it arrives.
+    Serial.println("Firmware update started");
     while (ble.updateState() == UPDATE_RECEIVING) {
       updateIdle();
       if (!ble.isConnected()) {
         ble.failUpdate(UPDATE_DISCONNECTED);
-      } else if (updateButton == SHORT_BUTTON) {
+      } else if (updateCancelPressed) {
         ble.failUpdate(UPDATE_DECLINED);
       } else if (millis() - ble.lastUpdateDataMs() > UPDATE_STALL_MS) {
         ble.failUpdate(UPDATE_TIMED_OUT);
@@ -783,7 +750,7 @@ void runFirmwareUpdate() {
   }
   ble.clearUpdate();
   updating = false;
-  updateButton = NO_BUTTON;
+  updateCancelPressed = false;
   if (on) {
     blue();
   } else {
@@ -803,7 +770,7 @@ void drawPage() {
 
 void shortPress() {
   if (updating) {
-    updateButton = SHORT_BUTTON;
+    updateCancelPressed = true;
     return;
   }
   if (errorFound) {
@@ -824,7 +791,6 @@ void shortPress() {
 
 void longPress() {
   if (updating) {
-    updateButton = LONG_BUTTON;
     return;
   }
   indicatorTime = 4;  // redraws (0.4 s) to show the saved value highlighted

@@ -42,12 +42,12 @@
 //   0x04 CANCEL
 // The kicker notifies (and returns on read) 12 bytes:
 //   uint8 state, uint8 error, uint16 maxChunk, uint32 bytes received, uint32 image size
-// BEGIN only asks: nothing is written until someone holds the button on the kicker (the main loop
-// then calls startUpdate()). Data goes into the spare firmware slot, so the running firmware is
-// untouched until the whole image has arrived and passed its checks.
+// After BEGIN the main loop calls startUpdate() straight away (or once a kick in progress ends), which
+// opens the spare firmware slot. Data goes there, so the running firmware is untouched until the
+// whole image has arrived and passed its checks. (Firmware 1.2.0 and earlier waited for a button hold here.)
 enum UpdateState : uint8_t {
   UPDATE_IDLE = 0,
-  UPDATE_WAITING = 1,    // waiting for the button hold on the kicker
+  UPDATE_WAITING = 1,    // asked for; the main loop is about to start it
   UPDATE_RECEIVING = 2,
   UPDATE_FINISHING = 3,  // all data in, checking the image
   UPDATE_DONE = 4,       // about to restart on the new firmware
@@ -56,7 +56,7 @@ enum UpdateState : uint8_t {
 enum UpdateError : uint8_t {
   UPDATE_OK = 0,
   UPDATE_DECLINED = 1,     // cancelled with the button on the kicker
-  UPDATE_TIMED_OUT = 2,    // nobody approved it, or the data stopped coming
+  UPDATE_TIMED_OUT = 2,    // the data stopped coming
   UPDATE_TOO_BIG = 3,      // could not start: image too big for the firmware slot
   UPDATE_WRITE_FAILED = 4,
   UPDATE_CHECK_FAILED = 5, // the received image is not valid firmware for this kicker
@@ -186,7 +186,7 @@ public:
     return lastDataMs.load();
   }
 
-  // Called after the button hold on the kicker: opens the spare firmware slot and lets data in.
+  // Opens the spare firmware slot and lets data in.
   bool startUpdate() {
     bool ok = false;
     xSemaphoreTake(updateLock, portMAX_DELAY);
@@ -333,7 +333,7 @@ private:
         break;
       case 0x02:  // DATA
         if (s != UPDATE_RECEIVING) {
-          break;  // not approved yet, or already failed: ignore
+          break;  // not started yet, or already failed: ignore
         }
         if (n < 6 || readU32(d + 1) != received.load() || received.load() + (n - 5) > imageSize) {
           error.store(UPDATE_BAD_PACKET);
