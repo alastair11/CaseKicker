@@ -1,6 +1,9 @@
 #ifndef MPU
 #define MPU
 
+// The arm angle reads this with the arm in the position it was in at power-on (arm up).
+#define ARM_UP_ANGLE 90.0f
+
 class Mpu {
 public:
   int pos = 0;  // variable to store the servo position
@@ -29,7 +32,7 @@ public:
   float Ki = 0.0;
 
   float yaw, pitch, roll; //Euler angle output
-  float normalisedPitch;
+  float normalisedPitch;  // arm angle in degrees, increasing towards the kick point
   bool errored = false;
 
   unsigned long now_ms, last_ms = 0; //millis() timers
@@ -42,7 +45,7 @@ public:
   }
 
   void setup() {
-    Wire.begin(11, 12); 
+    Wire.begin(10, 11); 
 
     wakeup();
 
@@ -88,8 +91,6 @@ public:
     static float deltat = 0;  //loop time in seconds
     static unsigned long now = 0, last = 0; //micros() timers
     static long gsum[3] = {0};
-    //raw data
-    gz = t | Wire.read(); // 0x47 (GYRO_ZOUT_H) & 0x48 (GYRO_ZOUT_L)
 
     if (ax == -1 && ay == -1 && az == -1 && gx == -1 && gy == -1 && gz  == -1) {
       errorFn(true);
@@ -142,6 +143,11 @@ public:
 
       Mahony_update(Axyz[0], Axyz[1], Axyz[2], Gxyz[0], Gxyz[1], Gxyz[2], deltat);
 
+      for (int k = 0; k < 3; k++) {
+        accel[k] = Axyz[k];
+        gyroRate[k] = Gxyz[k];
+      }
+
       // Compute Tait-Bryan angles.
       // In this coordinate system, the positive z-axis is down toward Earth.
       // Yaw is the angle between Sensor x-axis and Earth magnetic North
@@ -168,7 +174,13 @@ public:
       //ccrrect for local magnetic declination here
       pitch *= 180.0 / PI;
       roll *= 180.0 / PI;
-      normalisedPitch = getNormalisedPitch() * -1;
+
+      // Filtered direction of gravity in the sensor's own frame (unit vector).
+      gravity[0] = 2.0f * (q[1] * q[3] - q[0] * q[2]);
+      gravity[1] = 2.0f * (q[0] * q[1] + q[2] * q[3]);
+      gravity[2] = q[0] * q[0] - q[1] * q[1] - q[2] * q[2] + q[3] * q[3];
+
+      normalisedPitch = ARM_UP_ANGLE - degreesBelowArmUp();
 
       now_ms = millis(); //time to print?
       if (now_ms - last_ms >= print_ms) {
@@ -179,17 +191,133 @@ public:
         Serial.print(", ");
         Serial.print(pitch, 0);
         Serial.print(", ");
-        Serial.println(roll, 0);
+        Serial.print(roll, 0);
+        Serial.print(", ");
+        Serial.println(normalisedPitch, 0);
       }
     }
   }
 
-  float getNormalisedPitch() {
-    if (roll > 90 || roll < -90) {
-      return (-90 - pitch) - 90;
+  //--------------------------------------------------------------------------------------------------
+  // Arm angle that does not depend on how the sensor is mounted.
+  //
+  // The arm must be up (and still) at power-on. captureArmUp() records gravity then, in the sensor's
+  // own frame, as upDir. The arm swings about a horizontal pivot, so from the sensor's point of view
+  // gravity turns in one fixed plane as the arm moves, and how far it has turned from upDir is how far
+  // the arm is below its power-on position.
+  //
+  // That amount (unsigned) is all we know until the arm has moved MIN_AXIS_TRAVEL. From then on the
+  // plane is known (downDir, at 90 degrees from upDir towards the way the arm moved) and the angle is
+  // signed, so lifting the arm a little past its power-on position reads above ARM_UP_ANGLE.
+  // Acceleration from the arm's own motion stays in that plane too, so it can't tilt it.
+  //--------------------------------------------------------------------------------------------------
+  float gravity[3] = {0, 0, 1};   // filtered gravity direction in the sensor frame (unit vector)
+  float accel[3] = {0, 0, 1};     // calibrated raw accelerometer reading
+  float gyroRate[3] = {0, 0, 0};  // rad/s, offsets removed
+  float upDir[3] = {0, 0, 1};
+  float downDir[3] = {1, 0, 0};
+  bool armUpCaptured = false;
+  bool axisKnown = false;
+  float axisSpread = 0;  // degrees between upDir and the gravity sample downDir was taken from
+  float upMagnitude = 0; // accelerometer magnitude at rest (1 g in sensor units)
+
+  static constexpr float MIN_AXIS_TRAVEL = 15.0;   // degrees
+  static constexpr float MAX_AXIS_TRAVEL = 150.0;  // degrees, keep well short of 180 where it is ambiguous
+  static constexpr float STILL_RATE = 0.1;         // rad/s (about 6 deg/s) counts as "not moving"
+  static constexpr float MAX_MOTION_ACCEL = 0.1;   // only learn the axis when reading within 10% of 1 g
+  static constexpr float MAX_LEARN_RATE = 0.5;     // rad/s, and only when the arm is turning slowly
+  static constexpr unsigned long STILL_TIMEOUT_MS = 5000;
+
+  static float dot(const float a[3], const float b[3]) {
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  }
+
+  static void cross(const float a[3], const float b[3], float out[3]) {
+    out[0] = a[1] * b[2] - a[2] * b[1];
+    out[1] = a[2] * b[0] - a[0] * b[2];
+    out[2] = a[0] * b[1] - a[1] * b[0];
+  }
+
+  static bool normalise(float v[3]) {
+    float n = sqrt(dot(v, v));
+    if (n < 1e-6) {
+      return false;
+    }
+    for (int k = 0; k < 3; k++) v[k] /= n;
+    return true;
+  }
+
+  // Records the power-on (arm up) position. Waits for the arm to be still first (gives up waiting
+  // after STILL_TIMEOUT_MS). Returns false if the sensor is not responding.
+  bool captureArmUp() {
+    const int SAMPLES = 100;
+    unsigned long start = millis();
+    while (millis() - start < 300) {
+      readMpu();  // let the filter settle on the current orientation
     }
 
-    return pitch; 
+    float sum[3] = {0, 0, 0};
+    int n = 0;
+    while (n < SAMPLES) {
+      readMpu();
+      if (errored) {
+        return false;
+      }
+      float rate = fabs(gyroRate[0]) + fabs(gyroRate[1]) + fabs(gyroRate[2]);
+      if (rate > STILL_RATE && millis() - start < STILL_TIMEOUT_MS) {
+        sum[0] = sum[1] = sum[2] = 0;  // moving, start again
+        n = 0;
+        continue;
+      }
+      for (int k = 0; k < 3; k++) sum[k] += accel[k];
+      n++;
+    }
+    upMagnitude = sqrt(dot(sum, sum)) / SAMPLES;
+    if (!normalise(sum)) {
+      return false;
+    }
+
+    for (int k = 0; k < 3; k++) upDir[k] = sum[k];
+    axisKnown = false;
+    axisSpread = 0;
+    armUpCaptured = true;
+    return true;
+  }
+
+  float degreesBelowArmUp() {
+    float c[3];
+    cross(upDir, gravity, c);
+    float spread = atan2(sqrt(dot(c, c)), dot(upDir, gravity)) * 180.0 / PI;
+
+    // Learn (and keep refining, using the biggest swing seen) which plane the arm moves in.
+    // Only learn while the arm is moving slowly (e.g. turning round at the bottom of a stroke). In a
+    // fast swing the arm's own acceleration can swamp gravity and get the direction the wrong way round.
+    float accelRatio = sqrt(dot(accel, accel)) / upMagnitude;
+    bool nearlyStill = fabs(accelRatio - 1.0f) < MAX_MOTION_ACCEL && sqrt(dot(gyroRate, gyroRate)) < MAX_LEARN_RATE;
+    if (armUpCaptured && nearlyStill && spread >= MIN_AXIS_TRAVEL && spread <= MAX_AXIS_TRAVEL && spread > axisSpread + 1) {
+      float axis[3], down[3];
+      cross(upDir, gravity, axis);  // the pivot axis, in sensor coordinates
+      if (normalise(axis)) {
+        cross(axis, upDir, down);
+        if (normalise(down)) {
+          for (int k = 0; k < 3; k++) downDir[k] = down[k];
+          axisSpread = spread;
+          if (!axisKnown) {
+            axisKnown = true;
+            Serial.println("Arm pivot axis found");
+          }
+        }
+      }
+    }
+
+    if (!axisKnown) {
+      return spread;
+    }
+    float below = atan2(dot(gravity, downDir), dot(gravity, upDir)) * 180.0 / PI;
+    if (below < -90) {
+      below += 360;
+    }
+    return below;
   }
 
   //--------------------------------------------------------------------------------------------------
