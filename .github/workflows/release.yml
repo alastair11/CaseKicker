@@ -1,0 +1,90 @@
+# Builds the firmware when a version tag is pushed, publishes it as a GitHub Release,
+# then republishes the app so the new version shows in its release list.
+#
+# To release:
+#   1. Set FIRMWARE_VERSION in CaseThrower.ino (e.g. "1.2.0") and commit it.
+#   2. git tag -a v1.2.0 -m "What changed, in a line or two"   (shown in the app)
+#   3. git push origin v1.2.0
+# The build stops if the tag and FIRMWARE_VERSION don't match.
+name: Release firmware
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write   # create the release
+  actions: write    # start the "Publish app" workflow
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Check the tag matches FIRMWARE_VERSION
+        id: version
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          CODE=$(sed -n 's/^#define FIRMWARE_VERSION "\(.*\)".*/\1/p' CaseThrower.ino)
+          if [ "$CODE" != "$VERSION" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME, but CaseThrower.ino has FIRMWARE_VERSION \"$CODE\". Set it to \"$VERSION\", commit, and tag again."
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - uses: arduino/setup-arduino-cli@v2
+        with:
+          version: 1.6.1
+
+      - name: Cache the board package and libraries
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.arduino15
+            ~/Arduino/libraries
+          key: arduino-esp32-3.3.12-${{ hashFiles('.github/workflows/release.yml') }}
+
+      # The same versions the firmware is developed with, so releases build the same way.
+      - name: Install the board package and libraries
+        run: |
+          arduino-cli config init --overwrite
+          arduino-cli config add board_manager.additional_urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          arduino-cli core update-index
+          arduino-cli core install esp32:esp32@3.3.12
+          arduino-cli lib install "Adafruit GFX Library@1.12.4" "Adafruit SSD1306@2.5.16" "Adafruit NeoPixel@1.15.4" "Adafruit BusIO@1.17.4" "ESP32Servo@3.1.3"
+
+      - name: Build
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          # arduino-cli needs the sketch in a folder named after the .ino
+          mkdir -p sketch/CaseThrower out
+          cp *.ino *.h sketch/CaseThrower/
+          arduino-cli compile --fqbn esp32:esp32:waveshare_esp32_s3_zero --output-dir out sketch/CaseThrower
+          cp out/CaseThrower.ino.bin "CaseKicker-$VERSION.bin"
+          grep -q "CASEKICKER-FW:$VERSION;" "CaseKicker-$VERSION.bin"
+          ls -l "CaseKicker-$VERSION.bin"
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          # The tag's message becomes the release notes the app shows.
+          git fetch --force origin "refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
+          git for-each-ref --format='%(contents)' "refs/tags/$GITHUB_REF_NAME" > notes.md
+          [ -s notes.md ] || git log -1 --format=%B > notes.md
+          gh release create "$GITHUB_REF_NAME" "CaseKicker-$VERSION.bin" --title "Firmware $VERSION" --notes-file notes.md
+
+      # Pages may only be deployed from main, so this starts the app workflow there.
+      - name: Republish the app with the new release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run pages.yml --ref "${{ github.event.repository.default_branch }}"

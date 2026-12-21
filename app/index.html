@@ -112,6 +112,8 @@
   .fw-facts { display: grid; grid-template-columns: max-content 1fr; gap: 2px 14px; font-size: 14px; margin-bottom: 10px; }
   .fw-facts .k { color: var(--text-secondary); }
   input[type=file] { font: inherit; font-size: 14px; max-width: 100%; }
+  .fw-notes { white-space: pre-line; max-height: 7.5em; overflow: auto; }
+  #fwFileBox { margin-bottom: 6px; }
   .progress { height: 8px; border-radius: 4px; background: var(--grid); overflow: hidden; margin: 8px 0 4px; }
   .progress .bar { height: 100%; width: 0; background: var(--accent); border-radius: 4px; transition: width 0.2s; }
   code { font-size: 13px; }
@@ -239,13 +241,21 @@
     <h2>Firmware update</h2>
     <div class="fw-facts">
       <span class="k">Installed</span><span id="fwInstalled">--</span>
-      <span class="k">Update file</span><span id="fwFileInfo">None picked</span>
+      <span class="k">Newest</span><span id="fwNewest">Checking...</span>
     </div>
-    <input type="file" id="fwFile" accept=".bin" aria-label="Firmware file">
-    <p class="note">
-      In the Arduino IDE, use <em>Sketch &rarr; Export Compiled Binary</em>, then pick <code>CaseThrower.ino.bin</code>
-      from the sketch's <code>build</code> folder (not the <code>merged</code>, <code>bootloader</code> or <code>partitions</code> file).
-    </p>
+    <div class="field">
+      <label for="fwSel">Version to install</label>
+      <select id="fwSel"></select>
+      <div class="note fw-notes" id="fwNotes"></div>
+    </div>
+    <div id="fwFileBox" class="hidden">
+      <input type="file" id="fwFile" accept=".bin" aria-label="Firmware file">
+      <p class="note">
+        For test builds. In the Arduino IDE, use <em>Sketch &rarr; Export Compiled Binary</em>, then pick <code>CaseThrower.ino.bin</code>
+        from the sketch's <code>build</code> folder (not the <code>merged</code>, <code>bootloader</code> or <code>partitions</code> file).
+      </p>
+      <div class="fw-facts"><span class="k">File</span><span id="fwFileInfo">None picked</span></div>
+    </div>
     <div class="fw-row">
       <button class="primary" id="fwInstall" disabled>Install update</button>
       <button id="fwCancel" class="hidden">Cancel update</button>
@@ -551,16 +561,66 @@ const UPDATE_ERRORS = {
 };
 class UpdateFailure extends Error {}
 const ESP32S3_CHIP_ID = 9;
-let firmware = null;   // { bytes, version, name }
+let fileFirmware = null;   // { bytes, version, name } picked from a file
 let cancelRequested = false;
+let releases = [];         // published firmware, newest first (firmware/releases.json on the app's site)
+let listedFor;             // installed version the release list was last labelled for
+let chosenVersion = null;  // what the user picked in the list; until then the newest release is picked
+const FILE_CHOICE = "file";
+
+// Compares "1.10.2" style versions; negative if a is older than b.
+function cmpVersion(a, b) {
+  const pa = String(a).split(/[.\-+]/).map(x => parseInt(x, 10) || 0), pb = String(b).split(/[.\-+]/).map(x => parseInt(x, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const d = (pa[i] || 0) - (pb[i] || 0);
+    if (d) return d;
+  }
+  return 0;
+}
+
+const installedVersion = () => (link && link.canUpdate && settings && settings.fw) || null;
+
+async function loadReleases() {
+  try {
+    const r = await fetch("firmware/releases.json", { cache: "no-cache" });
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    releases = (await r.json()).filter(x => x && x.version && x.file).sort((a, b) => cmpVersion(b.version, a.version));
+  } catch (e) {
+    releases = [];
+  }
+  listedFor = undefined;
+  showFirmware();
+}
+
+function fillReleaseList() {
+  const sel = $("fwSel"), installed = installedVersion();
+  sel.innerHTML = "";
+  releases.forEach((r, i) => {
+    const tags = [];
+    if (i === 0) tags.push("newest");
+    if (installed && r.version === installed) tags.push("installed");
+    sel.add(new Option(`${r.version}  (${r.date})${tags.length ? "  \u2013 " + tags.join(", ") : ""}`, r.version));
+  });
+  sel.add(new Option("Pick a file from this device...", FILE_CHOICE));
+  sel.value = [...sel.options].some(o => o.value === chosenVersion) ? chosenVersion : (releases.length ? releases[0].version : FILE_CHOICE);
+  const newest = releases[0];
+  $("fwNewest").textContent = !newest ? "No releases found"
+    : newest.version + (installed && cmpVersion(newest.version, installed) > 0 ? " (update available)" : "");
+}
+
+function selectedRelease() { return releases.find(r => r.version === $("fwSel").value) || null; }
 
 function showFirmware() {
-  const s = settings;
+  if (installedVersion() !== listedFor) { listedFor = installedVersion(); fillReleaseList(); }
+  const rel = selectedRelease();
+  $("fwFileBox").classList.toggle("hidden", !!rel);
+  $("fwNotes").textContent = rel ? `${kb(rel.size)}.${rel.notes && rel.notes.trim() ? " " + rel.notes.trim() : ""}` : "";
   $("fwInstalled").textContent = !link ? "--"
     : !link.canUpdate ? "Older than 1.1.0 (can't update over Bluetooth)"
-    : s && s.fw ? s.fw : "--";
-  const ok = !!link && link.canUpdate && !!firmware && !updating;
+    : installedVersion() || "--";
+  const ok = !!link && link.canUpdate && !updating && (!!rel || !!fileFirmware);
   $("fwInstall").disabled = !ok;
+  $("fwSel").disabled = updating;
   if (link && !link.canUpdate && !updating) {
     setFwMsg("This kicker's firmware is too old to update over Bluetooth. Update it over USB once, and after that it can update here.", "err");
   }
@@ -588,14 +648,16 @@ function checkFirmwareFile(name, bytes) {
 const kb = n => Math.round(n / 1024) + " KB";
 function fmtTime(sec) { sec = Math.max(0, Math.round(sec)); return sec < 60 ? sec + " s" : Math.floor(sec / 60) + " min " + (sec % 60) + " s"; }
 
+$("fwSel").addEventListener("change", () => { chosenVersion = $("fwSel").value; setFwMsg(""); showFirmware(); });
+
 $("fwFile").addEventListener("change", async e => {
-  firmware = null;
+  fileFirmware = null;
   const f = e.target.files[0];
   if (!f) { $("fwFileInfo").textContent = "None picked"; setFwMsg(""); showFirmware(); return; }
   const bytes = new Uint8Array(await f.arrayBuffer());
   try {
     const version = checkFirmwareFile(f.name, bytes);
-    firmware = { bytes, version, name: f.name };
+    fileFirmware = { bytes, version, name: f.name };
     $("fwFileInfo").textContent = `Version ${version} (${kb(bytes.length)})`;
     const installed = settings && settings.fw;
     setFwMsg(installed && installed === version ? `This is the version already installed. You can still install it again.` : "");
@@ -614,10 +676,36 @@ function packet(op, u32, data) {
   return b;
 }
 
+// The chosen release, downloaded and checked; or the picked file.
+async function getFirmwareToInstall() {
+  const rel = selectedRelease();
+  if (!rel) return fileFirmware;
+  setFwMsg(`Downloading version ${rel.version}...`);
+  const r = await fetch(rel.file);
+  if (!r.ok) throw new Error(`Couldn't download version ${rel.version} (error ${r.status}).`);
+  const bytes = new Uint8Array(await r.arrayBuffer());
+  const version = checkFirmwareFile(rel.file.split("/").pop(), bytes);
+  if (version !== rel.version) throw new Error(`The download is version ${version}, not ${rel.version}.`);
+  return { bytes, version, name: rel.file };
+}
+
 async function installFirmware() {
-  const conn = link, fw = firmware;
-  if (!conn || !fw || updating) return;
-  if (!confirm(`Install firmware ${fw.version} on ${conn.name}?\n\nYou'll need to hold the button on the kicker to approve it. Keep this page open until it finishes.`)) return;
+  const conn = link;
+  if (!conn || updating) return;
+  let fw;
+  try {
+    fw = await getFirmwareToInstall();
+  } catch (e) {
+    setFwMsg((e.message || String(e)) + (navigator.onLine ? "" : " This device seems to be offline."), "err");
+    return;
+  }
+  if (!fw) return;
+  setFwMsg("");
+  const installed = installedVersion();
+  const note = !installed ? ""
+    : fw.version === installed ? "\n\nThis version is already installed. It will be installed again."
+    : cmpVersion(fw.version, installed) < 0 ? `\n\nThis is older than the installed version (${installed}).` : "";
+  if (!confirm(`Install firmware ${fw.version} on ${conn.name}?${note}\n\nYou'll need to hold the button on the kicker to approve it. Keep this page open until it finishes.`)) return;
   updating = true; cancelRequested = false;
   $("controls").disabled = true;
   $("fwFile").disabled = true;
@@ -802,6 +890,7 @@ if (!window.isSecureContext) {
   $("noBt").classList.remove("hidden");
 }
 setConnected(false);
+loadReleases();
 
 // ---------------------------------------------------------------- installable app
 // The service worker keeps a copy of the page so the installed app opens without signal.

@@ -1,4 +1,7 @@
-# Publishes the Case Kicker web app (the app/ folder) to GitHub Pages whenever it changes on main.
+# Publishes the Case Kicker web app (the app/ folder) to GitHub Pages, together with every
+# firmware release (firmware/CaseKicker-<version>.bin and firmware/releases.json), so the app
+# can offer them in its version list. Runs when the app changes on main, after each firmware
+# release (started by release.yml), and by hand from the Actions tab.
 name: Publish app
 
 on:
@@ -26,9 +29,35 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v7
+
+      - name: Gather the app and the firmware releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p _site/firmware
+          cp -r app/. _site/
+          rm -f _site/desktop.ini
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" > releases-api.json
+          jq '[ .[]
+                | select((.draft | not) and (.prerelease | not))
+                | { tag: .tag_name,
+                    version: (.tag_name | ltrimstr("v")),
+                    date: (.published_at // .created_at)[0:10],
+                    notes: (.body // ""),
+                    asset: ([.assets[] | select(.name | test("^CaseKicker-.*\\.bin$"))][0]) }
+                | select(.asset != null)
+                | { version, date, notes, file: ("firmware/" + .asset.name), size: .asset.size, tag } ]' \
+            releases-api.json > releases.json
+          for tag in $(jq -r '.[].tag' releases.json); do
+            gh release download "$tag" --pattern 'CaseKicker-*.bin' --dir _site/firmware --clobber
+          done
+          jq 'map(del(.tag))' releases.json > _site/firmware/releases.json
+          echo "Releases published with the app:"
+          jq -r '.[] | "  \(.version)  \(.date)  \(.size) bytes"' _site/firmware/releases.json
+
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5
         with:
-          path: app
+          path: _site
       - id: deployment
         uses: actions/deploy-pages@v5
