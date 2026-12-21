@@ -1,0 +1,824 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Case Kicker</title>
+<meta name="description" content="Watch the press arm and change the Case Kicker's settings over Bluetooth.">
+<meta name="theme-color" content="#257de0">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" href="favicon.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<style>
+  :root {
+    color-scheme: light;
+    --surface-0: #f4f5f7;
+    --surface-1: #ffffff;
+    --border: #e1e3e8;
+    --grid: #eceef2;
+    --text-primary: #191919;
+    --text-secondary: #666666;
+    --series-1: #257de0;   /* arm angle */
+    --series-2: #f47230;   /* trigger (kick) line */
+    --accent: #257de0;
+    --good: #008a17;
+    --critical: #d93b3b;
+    --kick-flash: rgba(244, 114, 48, 0.18);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      color-scheme: dark;
+      --surface-0: #111214;
+      --surface-1: #191919;
+      --border: #2c2e33;
+      --grid: #25272b;
+      --text-primary: #efefef;
+      --text-secondary: #9c9c9c;
+      --series-1: #338ced;
+      --series-2: #e76624;
+      --accent: #338ced;
+      --good: #0aac23;
+      --critical: #eb6263;
+      --kick-flash: rgba(231, 102, 36, 0.22);
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--surface-0); color: var(--text-primary);
+    font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  header {
+    display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+    padding: 14px 20px; background: var(--surface-1); border-bottom: 1px solid var(--border);
+  }
+  header h1 { font-size: 18px; margin: 0; margin-right: auto; }
+  .chip {
+    display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text-secondary);
+  }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--text-secondary); }
+  .chip.on .dot { background: var(--good); }
+  button {
+    font: inherit; border-radius: 8px; border: 1px solid var(--border); background: var(--surface-1);
+    color: var(--text-primary); padding: 7px 14px; cursor: pointer;
+  }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button:disabled { opacity: 0.5; cursor: default; }
+  main { max-width: 980px; margin: 0 auto; padding: 18px 16px 40px; display: grid; gap: 16px; }
+  .card { background: var(--surface-1); border: 1px solid var(--border); border-radius: 12px; padding: 16px 18px; }
+  .card h2 { font-size: 15px; margin: 0 0 12px; }
+  .note { color: var(--text-secondary); font-size: 13px; margin: 4px 0 0; }
+  .banner { border-radius: 10px; padding: 12px 14px; border: 1px solid var(--border); background: var(--surface-1); }
+  .banner.warn { border-color: var(--critical); }
+  .hidden { display: none !important; }
+
+  .live { display: grid; grid-template-columns: 220px 1fr; gap: 18px; align-items: stretch; }
+  @media (max-width: 680px) { .live { grid-template-columns: 1fr; } }
+  .readouts { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 16px; margin-top: 8px; }
+  .readouts .k { font-size: 12px; color: var(--text-secondary); }
+  .readouts .v { font-size: 20px; font-variant-numeric: tabular-nums; }
+  .hero { font-size: 40px; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1.1; }
+  .state { font-size: 13px; color: var(--text-secondary); margin-top: 2px; }
+  .gauge-wrap { position: relative; max-width: 240px; }
+  .chart-wrap { position: relative; min-height: 240px; }
+  .chart-wrap.kick { background: var(--kick-flash); border-radius: 8px; transition: background 0.1s; }
+  svg text { fill: var(--text-secondary); font-size: 11px; }
+  .tooltip {
+    position: absolute; pointer-events: none; background: var(--surface-1); border: 1px solid var(--border);
+    border-radius: 6px; padding: 4px 8px; font-size: 12px; white-space: nowrap; color: var(--text-primary);
+    box-shadow: 0 2px 8px rgba(0,0,0,0.12);
+  }
+
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  @media (max-width: 680px) { .grid2 { grid-template-columns: 1fr; } }
+  .field { display: grid; gap: 6px; margin-bottom: 14px; }
+  .field label { font-weight: 600; font-size: 14px; }
+  .field .row { display: flex; align-items: center; gap: 10px; }
+  .field input[type=range] { flex: 1; accent-color: var(--accent); }
+  .field input[type=number] {
+    width: 78px; font: inherit; padding: 5px 6px; border-radius: 6px; border: 1px solid var(--border);
+    background: var(--surface-1); color: var(--text-primary); font-variant-numeric: tabular-nums;
+  }
+  select {
+    font: inherit; padding: 7px 8px; border-radius: 8px; border: 1px solid var(--border);
+    background: var(--surface-1); color: var(--text-primary); min-width: 220px;
+  }
+  .swatch { display: inline-block; width: 14px; height: 3px; border-radius: 2px; vertical-align: middle; margin-right: 6px; }
+  fieldset { border: 0; padding: 0; margin: 0; }
+  fieldset:disabled { opacity: 0.55; }
+  .msg { font-size: 13px; min-height: 18px; color: var(--text-secondary); }
+  .msg.err { color: var(--critical); }
+  .msg.ok { color: var(--good); }
+  .fw-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 10px 0; }
+  .fw-facts { display: grid; grid-template-columns: max-content 1fr; gap: 2px 14px; font-size: 14px; margin-bottom: 10px; }
+  .fw-facts .k { color: var(--text-secondary); }
+  input[type=file] { font: inherit; font-size: 14px; max-width: 100%; }
+  .progress { height: 8px; border-radius: 4px; background: var(--grid); overflow: hidden; margin: 8px 0 4px; }
+  .progress .bar { height: 100%; width: 0; background: var(--accent); border-radius: 4px; transition: width 0.2s; }
+  code { font-size: 13px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Case Kicker</h1>
+  <span class="chip" id="connChip"><span class="dot"></span><span id="connText">Not connected</span></span>
+  <button id="installBtn" class="hidden">Install app</button>
+  <button id="demoBtn">Try demo</button>
+  <button id="connectBtn" class="primary">Connect</button>
+</header>
+
+<main>
+  <div class="banner warn hidden" id="noBt">
+    <strong>This browser can't use Bluetooth.</strong>
+    Open this page in Chrome or Edge on Android, Windows, Mac or ChromeOS. iPhone and iPad browsers don't support Web Bluetooth.
+    You can still look around with <em>Try demo</em>.
+  </div>
+  <div class="banner warn hidden" id="insecure">
+    <strong>Bluetooth is turned off for this address.</strong>
+    Browsers only allow Bluetooth on pages opened from an <code>https://</code> address, or from
+    <code>http://localhost</code> on the same computer. This page was opened from <code id="insecureAddr"></code>.
+    You can still look around with <em>Try demo</em>.
+  </div>
+  <div class="banner" id="howTo">
+    On the kicker, press the menu button until you reach <strong>Bluetooth</strong>, then hold the button until it shows <strong>ON</strong>.
+    Then press <strong>Connect</strong> here and pick your <strong>CaseKicker</strong>.
+  </div>
+  <div class="banner hidden" id="demoBanner">
+    <strong>Demo:</strong> simulated arm movement, not a real kicker. Changes here are not sent anywhere.
+  </div>
+
+  <section class="card">
+    <h2>Arm position</h2>
+    <div class="live">
+      <div>
+        <div class="hero" id="angleText">--</div>
+        <div class="state" id="stateText">Not connected</div>
+        <div class="gauge-wrap">
+          <svg id="gauge" viewBox="0 0 220 170" width="100%" role="img" aria-label="Arm position gauge"></svg>
+        </div>
+        <div class="readouts">
+          <div><div class="k">Kicks this session</div><div class="v" id="kicksText">--</div></div>
+          <div><div class="k">Lifetime kicks</div><div class="v" id="totalText">--</div></div>
+        </div>
+      </div>
+      <div>
+        <div class="note" style="margin:0 0 6px">
+          Last 10 seconds.
+          <span class="swatch" style="background:var(--series-1)"></span>Arm angle
+          &nbsp; <span class="swatch" style="background:var(--series-2)"></span>Kick angle
+          &nbsp; <span class="swatch" style="background:var(--text-secondary)"></span>Re-arm angle
+        </div>
+        <div class="chart-wrap" id="chartWrap">
+          <svg id="chart" width="100%" height="240" role="img" aria-label="Arm angle over the last 10 seconds"></svg>
+          <div class="tooltip hidden" id="tip"></div>
+        </div>
+        <p class="note">90&deg; is where the arm was when the kicker was switched on (arm up). Lower numbers are further down.</p>
+      </div>
+    </div>
+  </section>
+
+  <fieldset id="controls" disabled>
+  <div class="grid2">
+    <section class="card">
+      <h2>When it kicks</h2>
+      <div class="field">
+        <label for="triggerNum"><span class="swatch" style="background:var(--series-2)"></span>Kick angle</label>
+        <div class="row">
+          <input type="range" id="triggerRange" min="0" max="100" step="0.5">
+          <input type="number" id="triggerNum" step="0.5">
+        </div>
+        <div class="row"><button id="triggerHere">Use current arm position</button><span class="note" id="triggerHelp"></span></div>
+        <p class="note">The kick happens as the arm comes back up past this angle.</p>
+      </div>
+      <div class="field">
+        <label for="bottomNum"><span class="swatch" style="background:var(--text-secondary)"></span>Re-arm angle</label>
+        <div class="row">
+          <input type="range" id="bottomRange" min="0" max="100" step="0.5">
+          <input type="number" id="bottomNum" step="0.5">
+        </div>
+        <div class="row"><button id="bottomHere">Use current arm position</button><span class="note" id="bottomHelp"></span></div>
+        <p class="note">The arm must go down past this angle before it can kick again.</p>
+      </div>
+      <div class="msg" id="firingMsg"></div>
+    </section>
+
+    <section class="card">
+      <h2>Press</h2>
+      <div class="field">
+        <label for="pressSel">Press model</label>
+        <select id="pressSel"></select>
+        <p class="note">Changing the press also resets the deploy angle to that press's default.</p>
+      </div>
+      <h2 style="margin-top:18px">Kicker arm</h2>
+      <div class="field">
+        <label for="deployNum">Deploy angle</label>
+        <div class="row">
+          <input type="range" id="deployRange" min="0" max="180" step="1">
+          <input type="number" id="deployNum" step="1">
+        </div>
+        <p class="note">How far the kicker arm swings out. Higher kicks further.</p>
+      </div>
+      <div class="field">
+        <label for="speedNum">Speed (%)</label>
+        <div class="row">
+          <input type="range" id="speedRange" min="0" max="100" step="1">
+          <input type="number" id="speedNum" step="1">
+        </div>
+        <p class="note">How fast the kicker arm swings out. It always returns at full speed.</p>
+      </div>
+      <div class="msg" id="pressMsg"></div>
+    </section>
+  </div>
+  </fieldset>
+
+  <fieldset id="fwControls" disabled>
+  <section class="card">
+    <h2>Firmware update</h2>
+    <div class="fw-facts">
+      <span class="k">Installed</span><span id="fwInstalled">--</span>
+      <span class="k">Update file</span><span id="fwFileInfo">None picked</span>
+    </div>
+    <input type="file" id="fwFile" accept=".bin" aria-label="Firmware file">
+    <p class="note">
+      In the Arduino IDE, use <em>Sketch &rarr; Export Compiled Binary</em>, then pick <code>CaseThrower.ino.bin</code>
+      from the sketch's <code>build</code> folder (not the <code>merged</code>, <code>bootloader</code> or <code>partitions</code> file).
+    </p>
+    <div class="fw-row">
+      <button class="primary" id="fwInstall" disabled>Install update</button>
+      <button id="fwCancel" class="hidden">Cancel update</button>
+    </div>
+    <div class="progress hidden" id="fwProgress"><div class="bar" id="fwBar"></div></div>
+    <div class="msg" id="fwMsg"></div>
+    <p class="note">
+      For safety, the kicker asks first: hold its button to approve the update. Kicking stops while it installs.
+      If anything goes wrong part way, the kicker keeps its current firmware. Settings and counts are kept.
+    </p>
+  </section>
+  </fieldset>
+</main>
+
+<script>
+"use strict";
+const SERVICE  = "3eda5b96-16cf-4c41-ab74-b6fa8998b356";
+const STATUS   = "3eda5b97-16cf-4c41-ab74-b6fa8998b356";
+const SETTINGS = "3eda5b98-16cf-4c41-ab74-b6fa8998b356";
+const COMMAND  = "3eda5b99-16cf-4c41-ab74-b6fa8998b356";
+const UPDATE   = "3eda5b9a-16cf-4c41-ab74-b6fa8998b356";
+const WINDOW_MS = 10000;
+const $ = id => document.getElementById(id);
+
+// ---------------------------------------------------------------- state
+let link = null;           // the active connection (BleConnection or DemoConnection)
+let settings = null;       // last settings read from the kicker
+let samples = [];          // {t, a}
+let live = { angle: null, flags: 0, kicks: null };
+let lastKicks = null;
+let editingUntil = 0;      // don't overwrite inputs while the user is changing them
+let updating = false;      // a firmware update is running: no settings polling, controls locked
+
+// ---------------------------------------------------------------- Bluetooth
+// Firmware update state reported by the kicker (see BleLink.h).
+const UPD = { IDLE: 0, WAITING: 1, RECEIVING: 2, FINISHING: 3, DONE: 4, FAILED: 5 };
+
+// Shared by the real and demo connections: lets the update code wait for a kicker state.
+class UpdateStateMixin {
+  initUpdateState() { this.upd = null; this.waiters = new Set(); this.closed = false; }
+  setUpdateState(u) { this.upd = u; for (const w of [...this.waiters]) w(); }
+  markClosed() { this.closed = true; for (const w of [...this.waiters]) w(); }
+  waitFor(pred, ms) {
+    return new Promise((resolve, reject) => {
+      const done = () => { clearTimeout(timer); this.waiters.delete(check); };
+      const check = () => {
+        if (this.closed) { done(); reject(new UpdateFailure(UPDATE_ERRORS[7])); }
+        else if (this.upd && pred(this.upd)) { done(); resolve(this.upd); }
+      };
+      const timer = setTimeout(() => { done(); reject(new UpdateFailure("timeout")); }, ms);
+      this.waiters.add(check); check();
+    });
+  }
+}
+
+class BleConnection extends UpdateStateMixin {
+  constructor(device) { super(); this.device = device; this.queue = Promise.resolve(); this.initUpdateState(); }
+  // Web Bluetooth allows one GATT operation at a time, so everything goes through this queue.
+  op(fn) { const p = this.queue.then(fn); this.queue = p.catch(() => {}); return p; }
+
+  async open(onStatus, onDisconnect) {
+    this.device.addEventListener("gattserverdisconnected", () => this.markClosed());
+    this.device.addEventListener("gattserverdisconnected", onDisconnect);
+    const server = await this.device.gatt.connect();
+    const service = await server.getPrimaryService(SERVICE);
+    this.status = await service.getCharacteristic(STATUS);
+    this.settingsChar = await service.getCharacteristic(SETTINGS);
+    this.command = await service.getCharacteristic(COMMAND);
+    this.status.addEventListener("characteristicvaluechanged", e => {
+      const v = e.target.value;
+      onStatus(v.getFloat32(0, true), v.getUint8(4), v.getUint16(6, true));
+    });
+    await this.status.startNotifications();
+    // Firmware before 1.1.0 has no update characteristic.
+    try {
+      this.updateChar = await service.getCharacteristic(UPDATE);
+      this.updateChar.addEventListener("characteristicvaluechanged", e => this.setUpdateState(parseUpdateState(e.target.value)));
+      await this.updateChar.startNotifications();
+      this.setUpdateState(parseUpdateState(await this.updateChar.readValue()));
+    } catch (e) { this.updateChar = null; }
+  }
+  get canUpdate() { return !!this.updateChar; }
+  async updateWrite(bytes) { await this.op(() => this.updateChar.writeValueWithResponse(bytes)); }
+  get name() { return this.device.name || "CaseKicker"; }
+  async readSettings() {
+    const v = await this.op(() => this.settingsChar.readValue());
+    return JSON.parse(new TextDecoder().decode(v));
+  }
+  async send(obj) {
+    const data = new TextEncoder().encode(JSON.stringify(obj));
+    await this.op(() => this.command.writeValueWithResponse(data));
+  }
+  close() { if (this.device.gatt.connected) this.device.gatt.disconnect(); }
+}
+
+function parseUpdateState(v) {
+  return { state: v.getUint8(0), error: v.getUint8(1), chunk: v.getUint16(2, true),
+           received: v.getUint32(4, true), size: v.getUint32(8, true) };
+}
+
+// ---------------------------------------------------------------- demo (simulated arm)
+class DemoConnection extends UpdateStateMixin {
+  constructor() {
+    super();
+    this.s = { seq: 0, up: 90, press: 0, trigger: 87, bottom: 30, deploy: 140, maxDeploy: 180, speed: 100,
+               total: 759, kicks: 0, fw: "1.1.0", fwMax: 1310720, presses: ["Lee Challenger", "Redding Boss 2", "Redding T7",
+               "Hornady Classic", "RCBS Rock Chucker", "RCBS Turret"] };
+    this.armed = false; this.t0 = performance.now();
+    this.initUpdateState();
+    this.setUpdateState({ state: UPD.IDLE, error: 0, chunk: 495, received: 0, size: 0 });
+  }
+  get canUpdate() { return true; }
+  // A pretend kicker: approves by itself after a moment, as if someone held its button.
+  async updateWrite(b) {
+    const u = { ...this.upd }, view = new DataView(b.buffer, b.byteOffset, b.byteLength);
+    if (b[0] === 1 && u.state === UPD.IDLE) {
+      Object.assign(u, { state: UPD.WAITING, error: 0, received: 0, size: view.getUint32(1, true) });
+      setTimeout(() => { if (this.upd.state === UPD.WAITING) this.setUpdateState({ ...this.upd, state: UPD.RECEIVING }); }, 3000);
+    } else if (b[0] === 2 && u.state === UPD.RECEIVING) {
+      await new Promise(r => setTimeout(r, 4));
+      u.received += b.length - 5;
+    } else if (b[0] === 3 && u.state === UPD.RECEIVING) {
+      u.state = UPD.FINISHING;
+      setTimeout(() => this.setUpdateState({ ...this.upd, state: UPD.DONE }), 800);
+    } else if (b[0] === 4) {
+      Object.assign(u, { state: UPD.FAILED, error: 6 });
+      setTimeout(() => this.setUpdateState({ ...this.upd, state: UPD.IDLE }), 3000);
+    } else return;
+    this.setUpdateState(u);
+  }
+  get name() { return "Demo kicker"; }
+  async open(onStatus) {
+    this.timer = setInterval(() => {
+      const t = (performance.now() - this.t0) / 1000;
+      const period = 3.2, u = (t % period) / period;
+      // down stroke, pause at the bottom, up stroke, pause at the top
+      let below;
+      if (u < 0.35) below = 68 * (1 - Math.cos(Math.PI * u / 0.35)) / 2;
+      else if (u < 0.5) below = 68;
+      else if (u < 0.85) below = 68 * (1 + Math.cos(Math.PI * (u - 0.5) / 0.35)) / 2;
+      else below = 0;
+      const angle = this.s.up - below + (Math.random() - 0.5) * 0.6;
+      if (!this.armed && angle <= this.s.bottom + 1) this.armed = true;
+      if (this.armed && angle >= this.s.trigger - 1) { this.armed = false; this.s.kicks++; this.s.total++; }
+      onStatus(angle, (this.armed ? 1 : 0) | 2 | 4, this.s.kicks);
+    }, 50);
+  }
+  async readSettings() { return JSON.parse(JSON.stringify(this.s)); }
+  async send(obj) {
+    if ("press" in obj) { this.s.press = obj.press; this.s.deploy = [140,140,140,150,120,140][obj.press]; this.s.maxDeploy = [180,180,180,180,120,160][obj.press]; }
+    const tr = "trigger" in obj ? obj.trigger : this.s.trigger, bo = "bottom" in obj ? obj.bottom : this.s.bottom;
+    if (tr > bo + 5) { this.s.trigger = tr; this.s.bottom = bo; }
+    if ("deploy" in obj) this.s.deploy = Math.max(0, Math.min(this.s.maxDeploy, obj.deploy));
+    if ("speed" in obj) this.s.speed = obj.speed;
+    this.s.seq++;
+  }
+  close() { clearInterval(this.timer); }
+}
+
+// ---------------------------------------------------------------- connecting
+function onStatus(angle, flags, kicks) {
+  const now = performance.now();
+  live = { angle, flags, kicks };
+  samples.push({ t: now, a: angle });
+  while (samples.length && samples[0].t < now - WINDOW_MS - 500) samples.shift();
+  if (lastKicks !== null && kicks > lastKicks) flashKick();
+  lastKicks = kicks;
+}
+
+function onDisconnect() {
+  if (link) { link = null; setConnected(false); $("stateText").textContent = "Disconnected"; }
+}
+
+async function connect(demo) {
+  if (link) { link.close(); link = null; setConnected(false); return; }
+  try {
+    let conn;
+    if (demo) {
+      conn = new DemoConnection();
+    } else {
+      const device = await navigator.bluetooth.requestDevice({ filters: [{ services: [SERVICE] }] });
+      conn = new BleConnection(device);
+      $("connText").textContent = "Connecting...";
+    }
+    await conn.open(onStatus, onDisconnect);
+    link = conn; samples = []; lastKicks = null;
+    $("demoBanner").classList.toggle("hidden", !demo);
+    setConnected(true);
+    await refreshSettings(true);
+  } catch (e) {
+    if (e && e.name === "NotFoundError") return;  // user closed the device picker
+    $("connText").textContent = "Couldn't connect: " + (e.message || e);
+  }
+}
+
+function setConnected(on) {
+  $("fwControls").disabled = !on;
+  $("connChip").classList.toggle("on", on);
+  $("connText").textContent = on ? "Connected to " + link.name : "Not connected";
+  $("connectBtn").textContent = on && !(link instanceof DemoConnection) ? "Disconnect" : "Connect";
+  $("demoBtn").disabled = on && !(link instanceof DemoConnection);
+  $("demoBtn").textContent = on && link instanceof DemoConnection ? "Stop demo" : "Try demo";
+  $("connectBtn").disabled = !navigator.bluetooth || (on && link instanceof DemoConnection);
+  $("controls").disabled = !on;
+  $("howTo").classList.toggle("hidden", on);
+  if (!on) { $("demoBanner").classList.add("hidden"); live = { angle: null, flags: 0, kicks: null }; samples = []; }
+  showFirmware();
+}
+
+// ---------------------------------------------------------------- settings
+async function refreshSettings(force) {
+  if (!link || updating) return;
+  try {
+    const s = await link.readSettings();
+    settings = s;
+    if (force || performance.now() > editingUntil) showSettings();
+    $("totalText").textContent = s.total;
+    showFirmware();
+  } catch (e) { /* keep the last values; the next poll will try again */ }
+}
+
+// Sends a change, then waits until the kicker reports it has handled it.
+async function sendChange(obj, msgEl) {
+  if (!link) return;
+  const before = settings ? settings.seq : -1;
+  msgEl.className = "msg"; msgEl.textContent = "Saving...";
+  try {
+    await link.send(obj);
+    for (let i = 0; i < 10; i++) {
+      await new Promise(r => setTimeout(r, 150));
+      const s = await link.readSettings();
+      if (s.seq !== before) { settings = s; break; }
+    }
+    showSettings();
+    const rejected = ("trigger" in obj && Math.abs(settings.trigger - obj.trigger) > 0.05) ||
+                     ("bottom" in obj && Math.abs(settings.bottom - obj.bottom) > 0.05);
+    if (rejected) { msgEl.className = "msg err"; msgEl.textContent = "Not saved: the kick angle must be at least 5\u00b0 above the re-arm angle."; }
+    else msgEl.textContent = "Saved.";
+  } catch (e) {
+    msgEl.className = "msg err"; msgEl.textContent = "Couldn't save: " + (e.message || e);
+  }
+}
+
+function showSettings() {
+  const s = settings; if (!s) return;
+  const lo = Math.floor(Math.min(s.bottom, s.up - 90) / 5) * 5, hi = Math.ceil((s.up + 10) / 5) * 5;
+  for (const [k, help] of [["trigger", "triggerHelp"], ["bottom", "bottomHelp"]]) {
+    $(k + "Range").min = lo; $(k + "Range").max = hi;
+    $(k + "Range").value = s[k]; $(k + "Num").value = s[k].toFixed(1);
+    $(help).textContent = belowUp(s[k]);
+  }
+  const sel = $("pressSel");
+  if (sel.options.length !== s.presses.length) {
+    sel.innerHTML = "";
+    s.presses.forEach((n, i) => sel.add(new Option(n, i)));
+  }
+  sel.value = s.press;
+  $("deployRange").max = s.maxDeploy; $("deployNum").max = s.maxDeploy;
+  $("deployRange").value = s.deploy; $("deployNum").value = s.deploy;
+  $("speedRange").value = s.speed; $("speedNum").value = s.speed;
+}
+
+function belowUp(a) {
+  const d = settings.up - a;
+  return Math.abs(d) < 0.05 ? "(at arm up)" : d > 0 ? `(${d.toFixed(1)}\u00b0 below arm up)` : `(${(-d).toFixed(1)}\u00b0 above arm up)`;
+}
+
+// Pairs a slider with a number box; sends the value when the user lets go / finishes typing.
+function bindPair(key, msgEl, parse) {
+  const range = $(key + "Range"), num = $(key + "Num");
+  range.addEventListener("input", () => { editingUntil = performance.now() + 3000; num.value = range.value; });
+  num.addEventListener("input", () => { editingUntil = performance.now() + 3000; range.value = num.value; });
+  const commit = () => { const v = parse(num.value); if (!isNaN(v)) sendChange({ [key]: v }, msgEl); };
+  range.addEventListener("change", commit);
+  num.addEventListener("change", commit);
+}
+bindPair("trigger", $("firingMsg"), parseFloat);
+bindPair("bottom", $("firingMsg"), parseFloat);
+bindPair("deploy", $("pressMsg"), v => parseInt(v, 10));
+bindPair("speed", $("pressMsg"), v => parseInt(v, 10));
+
+$("triggerHere").onclick = () => live.angle !== null && sendChange({ trigger: +live.angle.toFixed(1) }, $("firingMsg"));
+$("bottomHere").onclick = () => live.angle !== null && sendChange({ bottom: +live.angle.toFixed(1) }, $("firingMsg"));
+$("pressSel").onchange = e => {
+  const name = e.target.selectedOptions[0].text;
+  if (confirm(`Change the press to ${name}? The deploy angle will be reset to its default.`)) {
+    sendChange({ press: +e.target.value }, $("pressMsg"));
+  } else showSettings();
+};
+$("connectBtn").onclick = () => connect(false);
+$("demoBtn").onclick = () => connect(true);
+
+// ---------------------------------------------------------------- firmware update
+const UPDATE_ERRORS = {
+  1: "It was cancelled with the button on the kicker.",
+  2: "It timed out: nobody held the button on the kicker, or the data stopped coming.",
+  3: "The file is too big for this kicker.",
+  4: "The kicker couldn't write the update.",
+  5: "The kicker checked the file and it isn't valid firmware for it.",
+  6: "The update was cancelled.",
+  7: "The connection to the kicker dropped.",
+  8: "The data got out of step."
+};
+class UpdateFailure extends Error {}
+const ESP32S3_CHIP_ID = 9;
+let firmware = null;   // { bytes, version, name }
+let cancelRequested = false;
+
+function showFirmware() {
+  const s = settings;
+  $("fwInstalled").textContent = !link ? "--"
+    : !link.canUpdate ? "Older than 1.1.0 (can't update over Bluetooth)"
+    : s && s.fw ? s.fw : "--";
+  const ok = !!link && link.canUpdate && !!firmware && !updating;
+  $("fwInstall").disabled = !ok;
+  if (link && !link.canUpdate && !updating) {
+    setFwMsg("This kicker's firmware is too old to update over Bluetooth. Update it over USB once, and after that it can update here.", "err");
+  }
+}
+
+function setFwMsg(text, kind) { $("fwMsg").className = "msg" + (kind ? " " + kind : ""); $("fwMsg").textContent = text; }
+
+// Checks that a file looks like Case Kicker firmware for this chip, and finds its version.
+function checkFirmwareFile(name, bytes) {
+  const lower = name.toLowerCase();
+  if (/merged|bootloader|partitions/.test(lower)) {
+    throw new Error(`"${name}" is the wrong file: pick CaseThrower.ino.bin.`);
+  }
+  if (bytes.length < 0x10000 || bytes[0] !== 0xE9) throw new Error(`"${name}" isn't an ESP32 firmware file.`);
+  const chip = bytes[12] | (bytes[13] << 8);
+  if (chip !== ESP32S3_CHIP_ID) throw new Error(`"${name}" is firmware for a different chip (not the ESP32-S3 in the kicker).`);
+  const max = (settings && settings.fwMax) || 1310720;
+  if (bytes.length > max) throw new Error(`"${name}" is too big for the kicker (${kb(bytes.length)}, the limit is ${kb(max)}).`);
+  const text = new TextDecoder("latin1").decode(bytes);
+  const m = text.match(/CASEKICKER-FW:([0-9A-Za-z.\-+]{1,20});/);
+  if (!m) throw new Error(`"${name}" isn't Case Kicker firmware.`);
+  return m[1];
+}
+
+const kb = n => Math.round(n / 1024) + " KB";
+function fmtTime(sec) { sec = Math.max(0, Math.round(sec)); return sec < 60 ? sec + " s" : Math.floor(sec / 60) + " min " + (sec % 60) + " s"; }
+
+$("fwFile").addEventListener("change", async e => {
+  firmware = null;
+  const f = e.target.files[0];
+  if (!f) { $("fwFileInfo").textContent = "None picked"; setFwMsg(""); showFirmware(); return; }
+  const bytes = new Uint8Array(await f.arrayBuffer());
+  try {
+    const version = checkFirmwareFile(f.name, bytes);
+    firmware = { bytes, version, name: f.name };
+    $("fwFileInfo").textContent = `Version ${version} (${kb(bytes.length)})`;
+    const installed = settings && settings.fw;
+    setFwMsg(installed && installed === version ? `This is the version already installed. You can still install it again.` : "");
+  } catch (err) {
+    $("fwFileInfo").textContent = f.name;
+    setFwMsg(err.message, "err");
+  }
+  showFirmware();
+});
+
+function packet(op, u32, data) {
+  const b = new Uint8Array(1 + (u32 === undefined ? 0 : 4) + (data ? data.length : 0));
+  b[0] = op;
+  if (u32 !== undefined) new DataView(b.buffer).setUint32(1, u32, true);
+  if (data) b.set(data, 5);
+  return b;
+}
+
+async function installFirmware() {
+  const conn = link, fw = firmware;
+  if (!conn || !fw || updating) return;
+  if (!confirm(`Install firmware ${fw.version} on ${conn.name}?\n\nYou'll need to hold the button on the kicker to approve it. Keep this page open until it finishes.`)) return;
+  updating = true; cancelRequested = false;
+  $("controls").disabled = true;
+  $("fwFile").disabled = true;
+  $("fwCancel").classList.remove("hidden"); $("fwCancel").disabled = false;
+  $("fwProgress").classList.remove("hidden"); $("fwBar").style.width = "0%";
+  showFirmware();
+  let wakeLock = null;
+  try { wakeLock = await navigator.wakeLock?.request("screen"); } catch (e) { /* not available */ }
+  const failed = u => u.state === UPD.FAILED;
+  const reason = u => UPDATE_ERRORS[u.error] || "The kicker stopped the update.";
+  try {
+    // 1. Ask, and wait for someone to hold the button on the kicker.
+    if (conn.upd && conn.upd.state !== UPD.IDLE) {
+      await conn.waitFor(u => u.state === UPD.IDLE, 5000).catch(() => {
+        throw new UpdateFailure("The kicker is busy. Wait a few seconds and try again.");
+      });
+    }
+    setFwMsg("Asking the kicker...");
+    await conn.updateWrite(packet(1, fw.bytes.length));
+    await conn.waitFor(u => u.state !== UPD.IDLE, 4000).catch(e => {
+      throw e.message === "timeout" ? new UpdateFailure("The kicker didn't answer. Wait a few seconds and try again.") : e;
+    });
+    setFwMsg("Now hold the button on the kicker to approve the update. It cancels itself after 60 seconds.");
+    let u = await conn.waitFor(u => u.state !== UPD.WAITING, 65000);
+    if (failed(u)) throw new UpdateFailure(reason(u));
+
+    // 2. Send the file in order, one packet at a time.
+    const chunk = Math.max(16, u.chunk || 495);
+    const t0 = performance.now();
+    for (let off = 0; off < fw.bytes.length; off += chunk) {
+      if (cancelRequested) { await conn.updateWrite(packet(4)); throw new UpdateFailure(UPDATE_ERRORS[6]); }
+      if (conn.closed) throw new UpdateFailure(UPDATE_ERRORS[7]);
+      if (conn.upd && failed(conn.upd)) throw new UpdateFailure(reason(conn.upd));
+      await conn.updateWrite(packet(2, off, fw.bytes.subarray(off, off + chunk)));
+      const sent = Math.min(off + chunk, fw.bytes.length), secs = (performance.now() - t0) / 1000;
+      if (sent === fw.bytes.length || (off / chunk) % 8 === 0) {
+        const left = secs > 1 ? fmtTime((fw.bytes.length - sent) / (sent / secs)) : "working it out";
+        $("fwBar").style.width = (100 * sent / fw.bytes.length).toFixed(1) + "%";
+        setFwMsg(`Sending: ${Math.floor(100 * sent / fw.bytes.length)}% (${kb(sent)} of ${kb(fw.bytes.length)}), ${left} left.`);
+      }
+    }
+
+    // 3. Ask the kicker to check it and switch over.
+    $("fwCancel").disabled = true;
+    setFwMsg("Checking the update on the kicker...");
+    await conn.updateWrite(packet(3));
+    u = await conn.waitFor(u => u.state === UPD.DONE || u.state === UPD.FAILED, 20000);
+    if (failed(u)) throw new UpdateFailure(reason(u));
+    $("fwBar").style.width = "100%";
+    setFwMsg(`Installed ${fw.version}. The kicker is restarting: leave the press arm up while it calibrates. ` +
+             `Then turn Bluetooth on again on the kicker to reconnect.`, "ok");
+    if (conn instanceof DemoConnection) { conn.s.fw = fw.version; setTimeout(() => conn.setUpdateState({ ...conn.upd, state: UPD.IDLE }), 1000); }
+  } catch (e) {
+    const msg = e instanceof UpdateFailure ? (e.message === "timeout" ? UPDATE_ERRORS[2] : e.message)
+              : "The update stopped: " + (e.message || e);
+    setFwMsg(msg + " The kicker keeps its current firmware.", "err");
+  } finally {
+    if (wakeLock) wakeLock.release().catch(() => {});
+    updating = false;
+    $("fwFile").disabled = false;
+    $("fwCancel").classList.add("hidden");
+    $("controls").disabled = !link;
+    showFirmware();
+    refreshSettings(true);
+  }
+}
+
+$("fwInstall").onclick = installFirmware;
+$("fwCancel").onclick = () => { cancelRequested = true; $("fwCancel").disabled = true; setFwMsg("Cancelling..."); };
+window.addEventListener("beforeunload", e => { if (updating) { e.preventDefault(); e.returnValue = ""; } });
+
+// ---------------------------------------------------------------- drawing
+const NS = "http://www.w3.org/2000/svg";
+function el(tag, attrs, parent) {
+  const e = document.createElementNS(NS, tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (parent) parent.appendChild(e);
+  return e;
+}
+const css = v => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+
+function drawGauge() {
+  const g = $("gauge"); g.innerHTML = "";
+  const cx = 70, cy = 150, r = 120;
+  const pt = (a, rr) => [cx + rr * Math.cos(a * Math.PI / 180), cy - rr * Math.sin(a * Math.PI / 180)];
+  // travel arc from 0 to 100 degrees
+  const [ax, ay] = pt(0, r), [bx, by] = pt(100, r);
+  el("path", { d: `M${ax},${ay} A${r},${r} 0 0 0 ${bx},${by}`, fill: "none", stroke: css("--grid"), "stroke-width": 10, "stroke-linecap": "round" }, g);
+  if (settings) {
+    for (const [a, color, label] of [[settings.trigger, css("--series-2"), "kick"], [settings.bottom, css("--text-secondary"), "re-arm"]]) {
+      const [x1, y1] = pt(a, r - 12), [x2, y2] = pt(a, r + 8), [tx, ty] = pt(a, r + 14);
+      el("line", { x1, y1, x2, y2, stroke: color, "stroke-width": 3, "stroke-linecap": "round" }, g);
+      const t = el("text", { x: tx, y: ty + 4, "text-anchor": a > 80 ? "middle" : "start" }, g);
+      t.textContent = label;
+    }
+  }
+  el("circle", { cx, cy, r: 6, fill: css("--text-secondary") }, g);
+  if (live.angle !== null) {
+    const [x, y] = pt(live.angle, r - 4);
+    el("line", { x1: cx, y1: cy, x2: x, y2: y, stroke: css("--series-1"), "stroke-width": 5, "stroke-linecap": "round" }, g);
+    el("circle", { cx: x, cy: y, r: 5, fill: css("--series-1"), stroke: css("--surface-1"), "stroke-width": 2 }, g);
+  }
+}
+
+let hoverX = null;
+function drawChart() {
+  const svg = $("chart"); svg.innerHTML = "";
+  const W = svg.clientWidth || 600, H = 240, L = 36, R = 64, T = 10, B = 24;
+  const now = performance.now();
+  const vals = samples.map(s => s.a);
+  let lo = Math.min(...vals, settings ? settings.bottom : 20), hi = Math.max(...vals, settings ? settings.up : 90);
+  lo = Math.floor((lo - 5) / 10) * 10; hi = Math.ceil((hi + 5) / 10) * 10;
+  if (!isFinite(lo)) { lo = 10; hi = 100; }
+  const x = t => L + (W - L - R) * (1 - (now - t) / WINDOW_MS);
+  const y = a => T + (H - T - B) * (hi - a) / (hi - lo);
+
+  for (let v = lo; v <= hi; v += 10) {
+    el("line", { x1: L, x2: W - R, y1: y(v), y2: y(v), stroke: css("--grid"), "stroke-width": 1 }, svg);
+    el("text", { x: L - 6, y: y(v) + 4, "text-anchor": "end" }, svg).textContent = v + "\u00b0";
+  }
+  for (let s = 0; s <= 10; s += 2) {
+    el("text", { x: x(now - s * 1000), y: H - 6, "text-anchor": "middle" }, svg).textContent = s === 0 ? "now" : `-${s}s`;
+  }
+  if (settings) {
+    for (const [a, color, label, dash] of [[settings.trigger, css("--series-2"), "Kick", ""], [settings.bottom, css("--text-secondary"), "Re-arm", "5 4"]]) {
+      el("line", { x1: L, x2: W - R, y1: y(a), y2: y(a), stroke: color, "stroke-width": 2, "stroke-dasharray": dash }, svg);
+      el("text", { x: W - R + 6, y: y(a) + 4 }, svg).textContent = `${label} ${a.toFixed(0)}\u00b0`;
+    }
+  }
+  if (samples.length > 1) {
+    const d = samples.filter(s => now - s.t <= WINDOW_MS).map((s, i) => `${i ? "L" : "M"}${x(s.t).toFixed(1)},${y(s.a).toFixed(1)}`).join("");
+    el("path", { d, fill: "none", stroke: css("--series-1"), "stroke-width": 2, "stroke-linejoin": "round" }, svg);
+  }
+
+  // hover crosshair + tooltip
+  const tip = $("tip");
+  if (hoverX !== null && samples.length) {
+    const t = now - (1 - (hoverX - L) / (W - L - R)) * WINDOW_MS;
+    let best = samples[0];
+    for (const s of samples) if (Math.abs(s.t - t) < Math.abs(best.t - t)) best = s;
+    const px = x(best.t), py = y(best.a);
+    el("line", { x1: px, x2: px, y1: T, y2: H - B, stroke: css("--text-secondary"), "stroke-width": 1 }, svg);
+    el("circle", { cx: px, cy: py, r: 5, fill: css("--series-1"), stroke: css("--surface-1"), "stroke-width": 2 }, svg);
+    tip.classList.remove("hidden");
+    tip.textContent = `${((now - best.t) / 1000).toFixed(1)} s ago \u00b7 ${best.a.toFixed(1)}\u00b0`;
+    tip.style.left = Math.min(px + 10, W - 140) + "px"; tip.style.top = Math.max(py - 34, 0) + "px";
+  } else tip.classList.add("hidden");
+}
+$("chart").addEventListener("pointermove", e => { hoverX = e.offsetX; });
+$("chart").addEventListener("pointerleave", () => { hoverX = null; });
+
+function flashKick() {
+  const w = $("chartWrap"); w.classList.add("kick");
+  setTimeout(() => w.classList.remove("kick"), 250);
+}
+
+function drawReadouts() {
+  if (live.angle === null) {
+    $("angleText").textContent = "--";
+    $("kicksText").textContent = "--";
+    if (!link) { $("totalText").textContent = "--"; }
+    return;
+  }
+  $("angleText").textContent = live.angle.toFixed(1) + "\u00b0";
+  $("kicksText").textContent = live.kicks;
+  const f = live.flags;
+  $("stateText").textContent = updating ? "Firmware update: kicking is paused"
+    : !(f & 4) ? "Kicker is switched off"
+    : !(f & 2) ? "Learning the arm: move it down once"
+    : (f & 1) ? "Ready: will kick as the arm comes up"
+    : "Waiting for the arm to go down";
+}
+
+function frame() { drawGauge(); drawChart(); drawReadouts(); requestAnimationFrame(frame); }
+requestAnimationFrame(frame);
+setInterval(() => refreshSettings(false), 2000);
+
+if (!window.isSecureContext) {
+  $("insecureAddr").textContent = location.origin;
+  $("insecure").classList.remove("hidden");
+} else if (!navigator.bluetooth) {
+  $("noBt").classList.remove("hidden");
+}
+setConnected(false);
+
+// ---------------------------------------------------------------- installable app
+// The service worker keeps a copy of the page so the installed app opens without signal.
+if ("serviceWorker" in navigator && window.isSecureContext) {
+  navigator.serviceWorker.register("sw.js").catch(() => { /* still works, just not offline */ });
+}
+// Chrome offers "Install app" in its menu; this puts the same thing on the page.
+let installPrompt = null;
+window.addEventListener("beforeinstallprompt", e => {
+  e.preventDefault();
+  installPrompt = e;
+  $("installBtn").classList.remove("hidden");
+});
+$("installBtn").onclick = async () => {
+  if (!installPrompt) return;
+  installPrompt.prompt();
+  await installPrompt.userChoice;
+  installPrompt = null;
+  $("installBtn").classList.add("hidden");
+};
+window.addEventListener("appinstalled", () => $("installBtn").classList.add("hidden"));
+</script>
+</body>
+</html>
