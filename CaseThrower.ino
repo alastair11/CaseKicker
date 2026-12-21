@@ -14,7 +14,7 @@
 
 // Bump this for every release. The app reads it from the kicker, and finds the same text inside an
 // update file to check that the file is Case Kicker firmware.
-#define FIRMWARE_VERSION "1.3.2"
+#define FIRMWARE_VERSION "2.0.0"
 const char FIRMWARE_ID[] = "CASEKICKER-FW:" FIRMWARE_VERSION ";";
 
 #define PIN_WS2812B 21  // The ESP32 pin GPIO16 connected to WS2812B
