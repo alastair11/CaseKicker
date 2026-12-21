@@ -1,7 +1,7 @@
 // Keeps the app working without signal once it has been opened.
 // The page is fetched from the network when there is one (so updates show up straight away),
 // and from the saved copy when there isn't. Bump CACHE when the list of files changes.
-const CACHE = "case-kicker-v1";
+const CACHE = "case-kicker-v2";
 const FILES = [
   "./",
   "./index.html",
@@ -10,7 +10,11 @@ const FILES = [
   "./icon-512.png",
   "./icon-maskable-512.png",
   "./apple-touch-icon.png",
-  "./favicon.png"
+  "./favicon.png",
+  "./vendor/esptool-js/esptool.js",
+  "./usb/bootloader.bin",
+  "./usb/partitions.bin",
+  "./usb/boot_app0.bin"
 ];
 
 self.addEventListener("install", event => {

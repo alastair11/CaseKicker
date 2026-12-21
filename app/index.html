@@ -236,7 +236,7 @@
   </div>
   </fieldset>
 
-  <fieldset id="fwControls" disabled>
+  <fieldset id="fwControls">
   <section class="card">
     <h2>Firmware update</h2>
     <div class="fw-facts">
@@ -257,16 +257,23 @@
       <div class="fw-facts"><span class="k">File</span><span id="fwFileInfo">None picked</span></div>
     </div>
     <div class="fw-row">
-      <button class="primary" id="fwInstall" disabled>Install update</button>
+      <button class="primary" id="fwInstall" disabled>Install over Bluetooth</button>
+      <button id="fwUsb" disabled>Install over USB</button>
       <button id="fwCancel" class="hidden">Cancel update</button>
     </div>
     <div class="progress hidden" id="fwProgress"><div class="bar" id="fwBar"></div></div>
     <div class="msg" id="fwMsg"></div>
     <p class="note">
-      Kicking stops while it installs, and a press of the kicker's button cancels it.
-      If anything goes wrong part way, the kicker keeps its current firmware. Settings and counts are kept.
+      <strong>Over Bluetooth:</strong> connect first. Kicking stops while it installs, and a press of the kicker's
+      button cancels it. If anything goes wrong part way, the kicker keeps its current firmware.
       (Kickers on firmware 1.2.0 or earlier also ask you to hold their button to approve the update.)
     </p>
+    <p class="note" id="usbNote">
+      <strong>Over USB:</strong> plug the kicker into this computer with a USB-C cable (no Bluetooth needed), then pick
+      its port in the box that opens. Works for any kicker, including ones too old for Bluetooth updates or ones that
+      won't start. Close the Arduino IDE's Serial Monitor first. Takes under a minute.
+    </p>
+    <p class="note">Either way, settings and counts are kept.</p>
   </section>
   </fieldset>
 </main>
@@ -457,7 +464,6 @@ async function connect(demo) {
 }
 
 function setConnected(on) {
-  $("fwControls").disabled = !on;
   $("connChip").classList.toggle("on", on);
   $("connText").textContent = on ? "Connected to " + link.name : "Not connected";
   $("connectBtn").textContent = on && !(link instanceof DemoConnection) ? "Disconnect" : "Connect";
@@ -637,6 +643,7 @@ function showFirmware() {
     : !link.canUpdate ? "Older than 1.1.0 (can't update over Bluetooth)"
     : installedVersion() || "--";
   const ok = !!link && link.canUpdate && !updating && (!!rel || !!fileFirmware);
+  $("fwUsb").disabled = !navigator.serial || updating || (!rel && !fileFirmware);
   $("fwInstall").disabled = !ok;
   $("fwSel").disabled = updating;
   if (link && !link.canUpdate && !updating) {
@@ -801,8 +808,143 @@ async function installFirmware() {
 }
 
 $("fwInstall").onclick = installFirmware;
+$("fwUsb").onclick = installOverUsb;
+if (!navigator.serial) {
+  $("usbNote").innerHTML = "<strong>Over USB:</strong> needs Chrome or Edge on a computer (Windows, Mac, Linux or ChromeOS). " +
+    "Phones and other browsers can't install over USB.";
+}
 $("fwCancel").onclick = () => { cancelRequested = true; $("fwCancel").disabled = true; setFwMsg("Cancelling..."); };
 window.addEventListener("beforeunload", e => { if (updating) { e.preventDefault(); e.returnValue = ""; } });
+
+// ---------------------------------------------------------------- install over USB
+// Writes the same parts at the same addresses as an Arduino IDE upload. The settings area
+// (0x9000-0xdfff) is not touched, so settings and counts are kept. See usb/README.txt.
+const USB_PARTS = [["usb/bootloader.bin", 0x0], ["usb/partitions.bin", 0x8000], ["usb/boot_app0.bin", 0xe000]];
+const FIRMWARE_ADDRESS = 0x10000;
+
+// MD5 of a Uint8Array, as lowercase hex (RFC 1321). Used to check a USB install read back correctly.
+function md5Hex(bytes) {
+  const K = new Uint32Array(64), S = [7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21];
+  for (let i = 0; i < 64; i++) K[i] = Math.floor(Math.abs(Math.sin(i + 1)) * 2 ** 32) >>> 0;
+  const len = bytes.length, padded = new Uint8Array(((len + 8) >>> 6 << 6) + 64);
+  padded.set(bytes);
+  padded[len] = 0x80;
+  const view = new DataView(padded.buffer);
+  view.setUint32(padded.length - 8, (len * 8) >>> 0, true);
+  view.setUint32(padded.length - 4, Math.floor(len / 0x20000000), true);
+  let a0 = 0x67452301, b0 = 0xefcdab89, c0 = 0x98badcfe, d0 = 0x10325476;
+  const M = new Uint32Array(16);
+  for (let off = 0; off < padded.length; off += 64) {
+    for (let i = 0; i < 16; i++) M[i] = view.getUint32(off + i * 4, true);
+    let a = a0, b = b0, c = c0, d = d0;
+    for (let i = 0; i < 64; i++) {
+      let f, g;
+      if (i < 16) { f = (b & c) | (~b & d); g = i; }
+      else if (i < 32) { f = (d & b) | (~d & c); g = (5 * i + 1) % 16; }
+      else if (i < 48) { f = b ^ c ^ d; g = (3 * i + 5) % 16; }
+      else { f = c ^ (b | ~d); g = (7 * i) % 16; }
+      const s = S[(i >> 4) * 4 + (i & 3)];
+      const x = (a + f + K[i] + M[g]) >>> 0;
+      a = d; d = c; c = b;
+      b = (b + ((x << s) | (x >>> (32 - s)))) >>> 0;
+    }
+    a0 = (a0 + a) >>> 0; b0 = (b0 + b) >>> 0; c0 = (c0 + c) >>> 0; d0 = (d0 + d) >>> 0;
+  }
+  const out = new DataView(new ArrayBuffer(16));
+  [a0, b0, c0, d0].forEach((v, i) => out.setUint32(i * 4, v, true));
+  return [...new Uint8Array(out.buffer)].map(v => v.toString(16).padStart(2, "0")).join("");
+}
+
+async function fetchBytes(url) {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(`Couldn't load ${url} (error ${r.status}).`);
+  return new Uint8Array(await r.arrayBuffer());
+}
+
+async function installOverUsb() {
+  if (!navigator.serial || updating) return;
+  let fw;
+  try {
+    fw = await getFirmwareToInstall();
+  } catch (e) {
+    setFwMsg((e.message || String(e)) + (navigator.onLine ? "" : " This device seems to be offline."), "err");
+    return;
+  }
+  if (!fw) return;
+  setFwMsg("");
+  if (!confirm(`Install firmware ${fw.version} over USB?\n\nPlug the kicker into this computer with a USB-C cable, then pick its port ` +
+               `(an Espressif "USB JTAG/serial" device) in the next box. Settings and counts are kept.`)) return;
+
+  let port;
+  try {
+    port = await navigator.serial.requestPort({ filters: [{ usbVendorId: 0x303a }] });  // Espressif
+  } catch (e) {
+    setFwMsg(e.name === "NotFoundError" ? "No port picked. Is the kicker plugged in with a data (not charge-only) USB cable?" :
+             "Couldn't open the port list: " + (e.message || e), "err");
+    return;
+  }
+
+  updating = true;
+  $("controls").disabled = true;
+  $("fwFile").disabled = true;
+  $("fwProgress").classList.remove("hidden"); $("fwBar").style.width = "0%";
+  showFirmware();
+  let wakeLock = null;
+  try { wakeLock = await navigator.wakeLock?.request("screen"); } catch (e) { /* not available */ }
+  let transport = null;
+  try {
+    setFwMsg("Loading the USB installer...");
+    const { ESPLoader, Transport } = await import("./vendor/esptool-js/esptool.js");
+    const parts = [];
+    for (const [url, address] of USB_PARTS) parts.push({ data: await fetchBytes(url), address });
+    parts.push({ data: fw.bytes, address: FIRMWARE_ADDRESS });
+    const total = parts.reduce((n, p) => n + p.data.length, 0);
+
+    setFwMsg("Connecting to the kicker (it restarts into its installer)...");
+    transport = new Transport(port, false);
+    const log = [];
+    const loader = new ESPLoader({
+      transport, baudrate: 921600, romBaudrate: 115200,
+      terminal: { clean() {}, writeLine(t) { log.push(t); }, write(t) { log.push(t); } },
+    });
+    const chip = await loader.main("default_reset");
+    if (!/ESP32-S3/i.test(chip)) throw new Error(`That port is an ${chip}, not the kicker's ESP32-S3.`);
+
+    const before = parts.map((p, i) => parts.slice(0, i).reduce((n, q) => n + q.data.length, 0));
+    await loader.writeFlash({
+      fileArray: parts, flashMode: "keep", flashFreq: "keep", flashSize: "keep", eraseAll: false, compress: true,
+      calculateMD5Hash: image => md5Hex(image),
+      reportProgress: (i, written, size) => {
+        const done = before[i] + (size ? written / size : 1) * parts[i].data.length;
+        $("fwBar").style.width = (100 * done / total).toFixed(1) + "%";
+        setFwMsg(`Installing over USB: ${Math.floor(100 * done / total)}%`);
+      },
+    });
+    setFwMsg("Restarting the kicker...");
+    // esptool-js 0.7.1's "hard_reset" only releases the reset line without pulling it first, so the
+    // chip never restarts. Do what Espressif's esptool (used by the Arduino IDE) does instead.
+    await transport.setDTR(false);  // boot normally afterwards, not into the installer
+    await transport.setRTS(true);   // hold the chip in reset
+    await new Promise(r => setTimeout(r, 100));
+    await transport.setRTS(false);  // release it: the new firmware starts
+    $("fwBar").style.width = "100%";
+    setFwMsg(`Installed ${fw.version} over USB and checked it. The kicker is restarting: keep the press still while it ` +
+             `calibrates. Settings and counts are kept.`, "ok");
+  } catch (e) {
+    const m = e.message || String(e);
+    const busy = /open|in use|access/i.test(m);
+    $("fwProgress").classList.add("hidden");
+    setFwMsg("The USB install stopped: " + m + (busy ? " Close the Arduino IDE's Serial Monitor or any other program using the port." : "") +
+             " Settings are safe. Try again: if the kicker won't start in the meantime, a completed USB install fixes it.", "err");
+  } finally {
+    try { if (transport) await transport.disconnect(); } catch (e) { /* already closed */ }
+    if (wakeLock) wakeLock.release().catch(() => {});
+    updating = false;
+    $("fwFile").disabled = false;
+    $("controls").disabled = !link;
+    showFirmware();
+  }
+}
 
 // ---------------------------------------------------------------- drawing
 const NS = "http://www.w3.org/2000/svg";
