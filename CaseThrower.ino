@@ -14,7 +14,7 @@
 
 // Bump this for every release. The app reads it from the kicker, and finds the same text inside an
 // update file to check that the file is Case Kicker firmware.
-#define FIRMWARE_VERSION "1.4.0"
+#define FIRMWARE_VERSION "1.4.1"
 const char FIRMWARE_ID[] = "CASEKICKER-FW:" FIRMWARE_VERSION ";";
 
 #define PIN_WS2812B 21  // The ESP32 pin GPIO16 connected to WS2812B
@@ -465,7 +465,10 @@ void drawCalibrating() {
   display.setTextColor(WHITE);
   display.setTextSize(1);             // top (yellow) band
   display.setCursor(0, 0);
-  display.println("Calibrating...");
+  display.print("Calibrating...");
+  // Firmware version, right-aligned on the same line (6 pixels per character)
+  display.setCursor(display.width() - 6 * (strlen(FIRMWARE_VERSION) + 1), 0);
+  display.print("v" FIRMWARE_VERSION);
   display.setTextSize(2);
   display.setCursor(0, 18);
   display.println("Keep the");
